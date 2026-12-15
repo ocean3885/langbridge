@@ -1,4 +1,5 @@
 import { getEligiblePracticeItems, getWordFillMapCandidates, type PracticeBundleItem } from '@/lib/practice/registry';
+import { extractSentenceMappedWords } from '@/lib/practice/interactive-sentence';
 import { notFound, redirect } from 'next/navigation';
 import { getAppUserFromServer, getDisplayLanguage } from '@/lib/auth/app-user';
 import { getBundleAccess } from '@/lib/bundle-access';
@@ -68,6 +69,7 @@ export default async function BundleWordFillPage({ params, searchParams }: Bundl
         usedAs,
         wordId,
         distractors,
+        mappedWords: extractSentenceMappedWords(Number(item.sentence_id || sentence.id), maps),
       };
     });
 

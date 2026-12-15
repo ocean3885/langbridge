@@ -1,11 +1,16 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, Check, ChevronRight, Volume2, X } from 'lucide-react';
 import { CharacterAsset } from '@/components/assets/CharacterAsset';
-import { WordInfoSheet } from '@/components/words/WordInfoSheet';
-import type { WordUsageDetail } from '@/lib/supabase/services/word-sentence-map';
+import {
+  InteractiveSentenceExtras,
+  InteractiveSentenceText,
+  PracticeWordInfoSheet,
+  useWordDetailSheet,
+} from '@/components/practice/InteractiveSentenceWords';
+import type { SentenceMappedWord, WordUsageDetail } from '@/lib/supabase/services/word-sentence-map';
 import { getPublicUrl } from '@/lib/utils';
 
 interface OptionData {
@@ -23,6 +28,7 @@ export interface WordFillItem {
   usedAs: string; // Exact word in sentence (e.g., hablo)
   wordId: number;
   distractors: OptionData[]; // Incorrect words from words_distractor
+  mappedWords?: SentenceMappedWord[];
 }
 
 export interface BundleWordFillClientProps {
@@ -30,7 +36,7 @@ export interface BundleWordFillClientProps {
   title: string;
   items: WordFillItem[];
   optionItems: WordFillItem[];
-  wordUsageDetails: WordUsageDetail[];
+  wordUsageDetails?: WordUsageDetail[];
   language: 'ko' | 'en';
   initialItemId?: string | null;
   isLoggedIn: boolean;
@@ -94,7 +100,7 @@ export default function BundleWordFillClient({
   title,
   items,
   optionItems,
-  wordUsageDetails,
+  wordUsageDetails = [],
   language,
   initialItemId = null,
   isLoggedIn,
@@ -112,9 +118,40 @@ export default function BundleWordFillClient({
   const [score, setScore] = useState(0);
   const [finished, setFinished] = useState(false);
   const [mounted, setMounted] = useState(false);
-  const [isWordInfoOpen, setIsWordInfoOpen] = useState(false);
+  const sentenceAudioRef = useRef<HTMLAudioElement | null>(null);
+  const wordSheet = useWordDetailSheet(wordUsageDetails);
   const current = items[index];
-  const currentWordDetail = current ? wordUsageDetails.find((detail) => detail.word_id === current.wordId) : null;
+  const effectiveMappedWords = useMemo<SentenceMappedWord[]>(() => {
+    if (!current) return [];
+    if (current.mappedWords && current.mappedWords.length > 0) {
+      return current.mappedWords;
+    }
+    return [
+      {
+        sentence_id: 0,
+        word_id: current.wordId,
+        used_as: current.usedAs,
+        word: current.targetWord,
+        meaning_ko: current.targetMeaning,
+        meaning_en: current.targetMeaning,
+        pos: [],
+      },
+    ];
+  }, [current]);
+  const targetWordMapping = useMemo<SentenceMappedWord | null>(() => {
+    if (!current) return null;
+    return (
+      effectiveMappedWords.find((w) => w.word_id === current.wordId) || {
+        sentence_id: 0,
+        word_id: current.wordId,
+        used_as: current.usedAs,
+        word: current.targetWord,
+        meaning_ko: current.targetMeaning,
+        meaning_en: current.targetMeaning,
+        pos: [],
+      }
+    );
+  }, [current, effectiveMappedWords]);
 
   // 문장 내에 usedAs 단어를 찾아 빈칸(_____)으로 치환
   const blankedSentence = useMemo(() => {
@@ -185,8 +222,37 @@ export default function BundleWordFillClient({
     }
   }, [bundleId, current, isLoggedIn, onRecordCurrentItem]);
 
+  const playCurrentSentenceAudio = useCallback((audioUrl: string | null) => {
+    const src = getPublicUrl(audioUrl);
+    if (!src) return;
+    const audio = sentenceAudioRef.current ?? new Audio();
+    sentenceAudioRef.current = audio;
+    audio.pause();
+    audio.src = src;
+    audio.currentTime = 0;
+    audio.play().catch((error) => {
+      console.error('Failed to play word fill sentence audio:', error);
+    });
+  }, []);
+
+  const handleSelectWord = useCallback((mapping: SentenceMappedWord) => {
+    sentenceAudioRef.current?.pause();
+    wordSheet.openWord(mapping);
+  }, [wordSheet]);
+
   useEffect(() => {
     setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    sentenceAudioRef.current?.pause();
+    wordSheet.closeSheet();
+  }, [index, wordSheet.closeSheet]);
+
+  useEffect(() => {
+    return () => {
+      sentenceAudioRef.current?.pause();
+    };
   }, []);
 
   if (!mounted) {
@@ -211,10 +277,11 @@ export default function BundleWordFillClient({
         recordPracticeResult(bundleId, current.id, 'wordfill', answerIsCorrect, current.wordId);
       }
     }
-    playSentenceAudio(current.audioUrl);
+    playCurrentSentenceAudio(current.audioUrl);
   };
 
   const goNext = () => {
+    wordSheet.closeSheet();
     if (index + 1 >= items.length) {
       setFinished(true);
       onFinish?.();
@@ -222,15 +289,14 @@ export default function BundleWordFillClient({
     }
     setIndex((value) => value + 1);
     setSelected(null);
-    setIsWordInfoOpen(false);
   };
 
   const retry = () => {
+    wordSheet.closeSheet();
     setIndex(0);
     setSelected(null);
     setScore(0);
     setFinished(false);
-    setIsWordInfoOpen(false);
   };
 
   const backLink = backHref || (bundleId ? `/bundles/${bundleId}/wordfill` : '/bundles');
@@ -312,12 +378,21 @@ export default function BundleWordFillClient({
         <p className="mt-4 text-sm font-semibold text-[#2f7d4a] dark:text-emerald-400">{t.prompt}</p>
         <div className="mt-3 flex items-start gap-3">
           <h2 className="min-w-0 flex-1 text-2xl font-bold leading-relaxed text-zinc-950 dark:text-zinc-50">
-            {sentenceDisplay}
+            {selected ? (
+              <InteractiveSentenceText
+                sentence={current.sentence}
+                words={effectiveMappedWords}
+                interactive={true}
+                onSelectWord={handleSelectWord}
+              />
+            ) : (
+              sentenceDisplay
+            )}
           </h2>
           {selected && audioSrc && (
             <button
               type="button"
-              onClick={() => playSentenceAudio(current.audioUrl)}
+              onClick={() => playCurrentSentenceAudio(current.audioUrl)}
               className="mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-emerald-100 bg-emerald-50 text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200 dark:hover:bg-emerald-900"
               aria-label="Play sentence audio"
               title="Play sentence audio"
@@ -326,6 +401,13 @@ export default function BundleWordFillClient({
             </button>
           )}
         </div>
+        <InteractiveSentenceExtras
+          sentence={current.sentence}
+          words={effectiveMappedWords}
+          interactive={Boolean(selected)}
+          language={language}
+          onSelectWord={handleSelectWord}
+        />
         <p className="mt-3 text-sm font-medium leading-6 text-zinc-500 dark:text-zinc-400 md:text-base">
           {current.translation}
         </p>
@@ -380,10 +462,12 @@ export default function BundleWordFillClient({
               <span>{t.wrong}</span>
               <button
                 type="button"
-                onClick={() => setIsWordInfoOpen(true)}
-                disabled={!currentWordDetail}
+                onClick={() => {
+                  if (targetWordMapping) handleSelectWord(targetWordMapping);
+                }}
+                disabled={!targetWordMapping}
                 className="w-fit rounded-md text-left font-bold text-emerald-600 underline-offset-4 transition hover:text-emerald-700 hover:underline disabled:cursor-default disabled:no-underline dark:text-emerald-400 dark:hover:text-emerald-300"
-                title={currentWordDetail ? t.wordInfo : undefined}
+                title={targetWordMapping ? t.wordInfo : undefined}
               >
                 {current.usedAs}
                 {shouldShowDictionaryForm && ` (${t.dictionaryFormLabel}: ${current.targetWord})`}
@@ -393,24 +477,13 @@ export default function BundleWordFillClient({
         </div>
       )}
 
-      {selected && !isCorrect && isWordInfoOpen && currentWordDetail && (
-        <WordInfoSheet
-          selectedWord={currentWordDetail}
-          selectedMapping={null}
-          language={language}
-          copy={{
-            words: t.wordInfo,
-            sheetTitle: t.wordInfo,
-            usedForm: t.usedForm,
-            meaning: t.meaning,
-            examples: t.examples,
-            noExamples: t.noExamples,
-            close: t.close,
-            pos: t.pos,
-          }}
-          onClose={() => setIsWordInfoOpen(false)}
-        />
-      )}
+      <PracticeWordInfoSheet
+        detail={wordSheet.activeDetail}
+        mapping={wordSheet.selectedMapping}
+        language={language}
+        isLoadingExamples={wordSheet.isLoadingDetail}
+        onClose={wordSheet.closeSheet}
+      />
 
       <button
         onClick={goNext}
@@ -459,15 +532,6 @@ function uniqueOptions(options: OptionData[]) {
 
 function normalizeOptionWord(value: string) {
   return value.toLowerCase().trim();
-}
-
-function playSentenceAudio(audioUrl: string | null) {
-  const src = getPublicUrl(audioUrl);
-  if (!src) return;
-
-  new Audio(src).play().catch((error) => {
-    console.error('Failed to play word fill sentence audio:', error);
-  });
 }
 
 function recordPracticeResult(

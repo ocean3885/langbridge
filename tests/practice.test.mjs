@@ -1231,3 +1231,42 @@ test('review answers validate mode and retain proficiency and metadata semantics
   const wrong=nextReviewProficiency(before,'word_quiz',false,'2026-10-24T00:00:00Z');
   assert.equal(wrong.proficiency_level,1); assert.equal(wrong.streak_count,0); assert.equal(wrong.metadata.last_practice_is_correct,false);
 });
+
+test('interactive sentence tokenizes accents, multi-word phrases, repeated words, and avoids substring false matches', () => {
+  const { extractSentenceMappedWords, tokenizeInteractiveSentence } = load('lib/practice/interactive-sentence');
+  const rawMaps = [
+    { word_id: 1, used_as: 'en', words: { id: 1, word: 'en', meaning_ko: { preposition: '~에' }, pos: ['preposition'] } },
+    { word_id: 2, used_as: 'tengo', words: { id: 2, word: 'tener', meaning_ko: { verb: '가지다' }, pos: ['verb'] } },
+    { word_id: 3, used_as: 'por favor', words: { id: 3, word: 'por favor', meaning_ko: '제발', pos: [] } },
+    { word_id: 4, used_as: 'favor', words: { id: 4, word: 'favor', meaning_ko: '호의', pos: [] } },
+    { word_id: 5, used_as: 'mañana', words: { id: 5, word: 'mañana', meaning_ko: '내일', pos: ['adverb'] } },
+    { word_id: 6, used_as: 'café', words: { id: 6, word: 'café', meaning_ko: '커피', pos: ['noun'] } },
+    { word_id: 7, used_as: 'missing_phrase', words: { id: 7, word: 'missing', meaning_ko: '없는 단어', pos: [] } },
+  ];
+
+  const mapped = extractSentenceMappedWords(99, rawMaps);
+  assert.equal(mapped.length, 7);
+  assert.equal(mapped[0].meaning_ko, '~에');
+  assert.equal(mapped[1].meaning_ko, '가지다');
+
+  const sentence = '¿Tengo un café mañana y otro café, por favor?';
+  const { segments, unmatchedWords } = tokenizeInteractiveSentence(sentence, mapped);
+  assert.equal(segments.map((s) => s.text).join(''), sentence);
+
+  const wordTokens = segments.filter((s) => s.type === 'word');
+  assert.deepEqual(
+    wordTokens.map((s) => [s.text, s.mapping.word_id]),
+    [
+      ['Tengo', 2],
+      ['café', 6],
+      ['mañana', 5],
+      ['café', 6],
+      ['por favor', 3],
+    ],
+  );
+  // 'en' must not match inside 'Tengo'; 'favor' is shadowed by longer 'por favor'; 'missing_phrase' is absent.
+  assert.deepEqual(
+    unmatchedWords.map((w) => w.word_id).sort((a, b) => a - b),
+    [1, 4, 7],
+  );
+});

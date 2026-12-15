@@ -1,4 +1,5 @@
 import { getEligiblePracticeItems, getPracticeSentenceTranslation } from '@/lib/practice/registry';
+import { extractSentenceMappedWords } from '@/lib/practice/interactive-sentence';
 import { notFound, redirect } from 'next/navigation';
 import { getAppUserFromServer, getDisplayLanguage } from '@/lib/auth/app-user';
 import { getBundleAccess } from '@/lib/bundle-access';
@@ -40,6 +41,7 @@ export default async function BundleQuizPage({ params, searchParams }: BundleQui
       sentence: item.sentences.sentence,
       translation: getPracticeSentenceTranslation(item, language),
       audioUrl: getPublicUrl(item.audio_url || item.sentences.audio_url),
+      mappedWords: extractSentenceMappedWords(Number(item.sentence_id || item.sentences.id), item.sentences.word_sentence_map),
     }))
     .filter((item) => item.translation);
 

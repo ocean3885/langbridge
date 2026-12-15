@@ -8,6 +8,7 @@ import type { ReviewSentenceItem } from '@/lib/supabase/services/learning-review
 import { getPublicUrl } from '@/lib/utils';
 import type { ReviewControls } from '@/lib/learning/review-controls';
 import { reviewWordFillMaps, sentenceReviewItems, selectReviewItems, defaultSentenceReviewMode } from '@/lib/learning/review-session';
+import { extractSentenceMappedWords } from '@/lib/practice/interactive-sentence';
 import { formatWordMeaning } from '@/lib/word-meaning';
 import BundleQuizClient from '@/app/bundles/[id]/quiz/BundleQuizClient';
 import BundleScrambleClient, { type ScrambleItem } from '@/app/bundles/[id]/scramble/BundleScrambleClient';
@@ -107,7 +108,8 @@ export default function SentencesReviewClient({
   const wordFillOptions = useMemo(() => sentenceReviewItems(optionItems, 'wordfill', language).map(item => buildReviewWordFillItem(item, language)), [optionItems, language]);
   const quizItems = useMemo(() => activeItems.map(item => ({ id: item.bundle_item_id, sentence: item.sentence,
     translation: (language === 'en' ? item.translation_en : item.translation) || item.translation,
-    audioUrl: item.audio_url ? getPublicUrl(item.audio_url) : null })), [activeItems, language]);
+    audioUrl: item.audio_url ? getPublicUrl(item.audio_url) : null,
+    mappedWords: extractSentenceMappedWords(item.id, item.word_maps) })), [activeItems, language]);
   const quizOptions = useMemo(() => optionItems.map(item => ({ id: item.bundle_item_id, sentence: item.sentence,
     translation: (language === 'en' ? item.translation_en : item.translation) || item.translation,
     audioUrl: item.audio_url ? getPublicUrl(item.audio_url) : null })), [optionItems, language]);
@@ -262,6 +264,7 @@ export default function SentencesReviewClient({
       translation: (isEnglish ? item.translation_en : item.translation) || item.translation,
       audioUrl: item.audio_url ? getPublicUrl(item.audio_url) : null,
       proficiencyLevel: item.proficiency_level,
+      mappedWords: extractSentenceMappedWords(item.id, item.word_maps),
     }));
 
     return (
@@ -374,6 +377,7 @@ function buildReviewWordFillItem(item: ReviewSentenceItem, language: 'ko' | 'en'
     translation: (language === 'en' ? item.translation_en : item.translation) || item.translation,
     audioUrl: item.audio_url ? getPublicUrl(item.audio_url) : null,
     targetWord: word.word, targetMeaning: meaning, usedAs: chosen.used_as || word.word, wordId: chosen.word_id,
+    mappedWords: extractSentenceMappedWords(item.id, item.word_maps),
     distractors: (word.words_distractor || []).map(d => ({ word: d.distractor,
       meaning: formatWordMeaning(language === 'en' ? d.meaning_en : d.meaning_ko) || formatWordMeaning(d.meaning_ko) || formatWordMeaning(d.meaning_en) || '' })),
   };

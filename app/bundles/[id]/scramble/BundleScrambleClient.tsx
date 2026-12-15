@@ -7,6 +7,13 @@ import { ScrambleRevealActions, ScrambleRevealedAnswer } from '@/components/prac
 import { CharacterAsset } from '@/components/assets/CharacterAsset';
 import { buildScrambleQuestion, getScrambleInstruction, isScrambleAnswerCorrect } from '@/lib/practice/scramble';
 import { ScrambleQuestion, type ScrambleToken } from '@/components/practice/ScrambleQuestion';
+import {
+  InteractiveSentenceExtras,
+  InteractiveSentenceText,
+  PracticeWordInfoSheet,
+  useWordDetailSheet,
+} from '@/components/practice/InteractiveSentenceWords';
+import type { SentenceMappedWord } from '@/lib/supabase/services/word-sentence-map';
 
 export interface ScrambleItem {
   id: string;
@@ -14,6 +21,7 @@ export interface ScrambleItem {
   translation: string;
   audioUrl: string | null;
   proficiencyLevel?: number;
+  mappedWords?: SentenceMappedWord[];
 }
 
 export interface WordToken {
@@ -96,6 +104,7 @@ export default function BundleScrambleClient({
   const [isFinished, setIsFinished] = useState(false);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const wordSheet = useWordDetailSheet();
   const itemsRef = useRef(items);
   itemsRef.current = items;
 
@@ -138,7 +147,8 @@ export default function BundleScrambleClient({
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
     }
-  }, [currentIndex]);
+    wordSheet.closeSheet();
+  }, [currentIndex, wordSheet.closeSheet]);
 
   useEffect(() => {
     return () => {
@@ -228,7 +238,13 @@ export default function BundleScrambleClient({
     setCurrentIndex((value) => value + 1);
   };
 
+  const handleSelectWord = useCallback((mapping: SentenceMappedWord) => {
+    audioRef.current?.pause();
+    wordSheet.openWord(mapping);
+  }, [wordSheet]);
+
   const resetAll = () => {
+    wordSheet.closeSheet();
     setCurrentIndex(0);
     setCompletedCount(0);
     setIsFinished(false);
@@ -344,17 +360,78 @@ export default function BundleScrambleClient({
         chooseText={language === 'ko' ? '모두 배치했어요. 정답을 확인해보세요.' : 'All pieces are placed. Check your answer.'}
       />
 
-      {result === 'revealed' && <ScrambleRevealedAnswer language={language} sentence={currentItem.sentence} translation={currentItem.translation} onPlay={currentItem.audioUrl ? playCurrentAudio : undefined} />}
+      {result === 'revealed' && (
+        <ScrambleRevealedAnswer
+          language={language}
+          sentence={currentItem.sentence}
+          sentenceNode={
+            <InteractiveSentenceText
+              sentence={currentItem.sentence}
+              words={currentItem.mappedWords}
+              interactive={true}
+              onSelectWord={handleSelectWord}
+            />
+          }
+          sentenceExtras={
+            <InteractiveSentenceExtras
+              sentence={currentItem.sentence}
+              words={currentItem.mappedWords}
+              interactive={true}
+              language={language}
+              onSelectWord={handleSelectWord}
+            />
+          }
+          translation={currentItem.translation}
+          onPlay={currentItem.audioUrl ? playCurrentAudio : undefined}
+        />
+      )}
       {result && result !== 'revealed' && (
         <div className={`flex flex-wrap items-center justify-center gap-4 rounded-xl px-4 py-3 text-sm font-black ${result === 'correct' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200' : 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-200'}`}>
           <CharacterAsset name={result === 'correct' ? 'correctbadge' : 'tryagainbadge'} alt="" size={96} className="!h-16 !w-16 sm:!h-20 sm:!w-20" unoptimized />
           {result === 'correct' ? <Check className="h-4 w-4" /> : <X className="h-4 w-4" />}
           {result === 'correct' ? (
-            <span>{t.correct}</span>
+            <span className="flex flex-col gap-1">
+              <span>{t.correct}</span>
+              {currentItem.mappedWords && currentItem.mappedWords.length > 0 && (
+                <>
+                  <span className="text-base font-bold text-zinc-900 dark:text-zinc-100">
+                    <InteractiveSentenceText
+                      sentence={currentItem.sentence}
+                      words={currentItem.mappedWords}
+                      interactive={true}
+                      onSelectWord={handleSelectWord}
+                    />
+                  </span>
+                  <InteractiveSentenceExtras
+                    sentence={currentItem.sentence}
+                    words={currentItem.mappedWords}
+                    interactive={true}
+                    language={language}
+                    onSelectWord={handleSelectWord}
+                    className="mt-0.5"
+                  />
+                </>
+              )}
+            </span>
           ) : (
             <span className="flex flex-col gap-1">
               <span>{t.wrong}</span>
-              <span>{currentItem.sentence}</span>
+              <span className="text-base font-bold text-zinc-900 dark:text-zinc-100">
+                <InteractiveSentenceText
+                  sentence={currentItem.sentence}
+                  words={currentItem.mappedWords}
+                  interactive={true}
+                  onSelectWord={handleSelectWord}
+                />
+              </span>
+              <InteractiveSentenceExtras
+                sentence={currentItem.sentence}
+                words={currentItem.mappedWords}
+                interactive={true}
+                language={language}
+                onSelectWord={handleSelectWord}
+                className="mt-0.5"
+              />
             </span>
           )}
           {currentItem.audioUrl && (
@@ -406,6 +483,14 @@ export default function BundleScrambleClient({
 
 
       </div>
+
+      <PracticeWordInfoSheet
+        detail={wordSheet.activeDetail}
+        mapping={wordSheet.selectedMapping}
+        language={language}
+        isLoadingExamples={wordSheet.isLoadingDetail}
+        onClose={wordSheet.closeSheet}
+      />
     </div>
   );
 }

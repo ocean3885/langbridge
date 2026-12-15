@@ -5,12 +5,20 @@ import Link from 'next/link';
 import { ArrowLeft, Check, ChevronRight, Volume2, X } from 'lucide-react';
 import { CharacterAsset } from '@/components/assets/CharacterAsset';
 import { MultipleChoiceQuestion } from '@/components/practice/MultipleChoiceQuestion';
+import {
+  InteractiveSentenceExtras,
+  InteractiveSentenceText,
+  PracticeWordInfoSheet,
+  useWordDetailSheet,
+} from '@/components/practice/InteractiveSentenceWords';
+import type { SentenceMappedWord } from '@/lib/supabase/services/word-sentence-map';
 
 export interface QuizItem {
   id: string;
   sentence: string;
   translation: string;
   audioUrl: string | null;
+  mappedWords?: SentenceMappedWord[];
 }
 
 export interface BundleQuizClientProps {
@@ -85,6 +93,7 @@ export default function BundleQuizClient({
   const [finished, setFinished] = useState(false);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const wordSheet = useWordDetailSheet();
   const current = items[index];
 
   const options = useMemo(() => {
@@ -120,7 +129,8 @@ export default function BundleQuizClient({
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
     }
-  }, [index]);
+    wordSheet.closeSheet();
+  }, [index, wordSheet.closeSheet]);
 
   const playCurrentAudio = useCallback(() => {
     if (!current?.audioUrl) return;
@@ -170,7 +180,13 @@ export default function BundleQuizClient({
     }
   };
 
+  const handleSelectWord = useCallback((mapping: SentenceMappedWord) => {
+    audioRef.current?.pause();
+    wordSheet.openWord(mapping);
+  }, [wordSheet]);
+
   const goNext = () => {
+    wordSheet.closeSheet();
     if (index + 1 >= items.length) {
       setFinished(true);
       if (onFinish) onFinish(score, items.length);
@@ -181,6 +197,7 @@ export default function BundleQuizClient({
   };
 
   const retry = () => {
+    wordSheet.closeSheet();
     setIndex(0);
     setSelected(null);
     setScore(0);
@@ -258,7 +275,14 @@ export default function BundleQuizClient({
         prompt={t.prompt}
         question={
           <div className="flex items-start justify-between gap-3">
-            <h2 className="min-w-0 text-2xl font-black leading-relaxed text-zinc-950 dark:text-zinc-50">{current.sentence}</h2>
+            <h2 className="min-w-0 text-2xl font-black leading-relaxed text-zinc-950 dark:text-zinc-50">
+              <InteractiveSentenceText
+                sentence={current.sentence}
+                words={current.mappedWords}
+                interactive={Boolean(selected)}
+                onSelectWord={handleSelectWord}
+              />
+            </h2>
             {current.audioUrl && (
               <button
                 type="button"
@@ -271,6 +295,15 @@ export default function BundleQuizClient({
               </button>
             )}
           </div>
+        }
+        questionMeta={
+          <InteractiveSentenceExtras
+            sentence={current.sentence}
+            words={current.mappedWords}
+            interactive={Boolean(selected)}
+            language={language}
+            onSelectWord={handleSelectWord}
+          />
         }
         options={options}
         selectedOption={selected}
@@ -302,6 +335,14 @@ export default function BundleQuizClient({
         {index + 1 >= items.length ? t.finish : t.next}
         <ChevronRight className="h-4 w-4" />
       </button>
+
+      <PracticeWordInfoSheet
+        detail={wordSheet.activeDetail}
+        mapping={wordSheet.selectedMapping}
+        language={language}
+        isLoadingExamples={wordSheet.isLoadingDetail}
+        onClose={wordSheet.closeSheet}
+      />
     </div>
   );
 }
