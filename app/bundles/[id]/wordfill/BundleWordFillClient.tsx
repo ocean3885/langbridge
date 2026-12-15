@@ -2,8 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Check, ChevronRight, Volume2, X } from 'lucide-react';
+import { ArrowLeft, BookOpen, Check, ChevronRight, ExternalLink, Volume2, X } from 'lucide-react';
 import { CharacterAsset } from '@/components/assets/CharacterAsset';
+import { PracticeCompletionActions } from '@/components/practice/PracticeCompletionActions';
+import { PracticeCompletionFeedback } from '@/components/practice/PracticeCompletionFeedback';
+import { usePracticeEnterKey } from '@/components/practice/usePracticeEnterKey';
+import type { NextPracticeAction } from '@/app/bundles/[id]/practice-session';
+import type { RecommendedNextBundle } from '@/lib/supabase/services/bundles';
 import {
   InteractiveSentenceExtras,
   InteractiveSentenceText,
@@ -29,6 +34,7 @@ export interface WordFillItem {
   wordId: number;
   distractors: OptionData[]; // Incorrect words from words_distractor
   mappedWords?: SentenceMappedWord[];
+  hasStar?: boolean;
 }
 
 export interface BundleWordFillClientProps {
@@ -46,6 +52,9 @@ export interface BundleWordFillClientProps {
   onRecordResult?: (itemId: string, isCorrect: boolean, wordId: number) => void;
   onRecordCurrentItem?: (itemId: string) => void;
   headerEyebrow?: string;
+  nextAction?: NextPracticeAction | null;
+  nextBundle?: RecommendedNextBundle | null;
+  blogPostHref?: string | null;
 }
 
 const copy = {
@@ -110,9 +119,15 @@ export default function BundleWordFillClient({
   onRecordResult,
   onRecordCurrentItem,
   headerEyebrow,
+  nextAction = null,
+  nextBundle = null,
+  blogPostHref = null,
 }: BundleWordFillClientProps) {
   const t = copy[language] || copy.ko;
-  const initialIndex = initialItemId ? Math.max(0, items.findIndex((item) => item.id === initialItemId)) : 0;
+  const [sessionItems, setSessionItems] = useState(items);
+  const [missedIds, setMissedIds] = useState<string[]>([]);
+  const [newlyStarredIds, setNewlyStarredIds] = useState<string[]>([]);
+  const initialIndex = initialItemId ? Math.max(0, sessionItems.findIndex((item) => item.id === initialItemId)) : 0;
   const [index, setIndex] = useState(initialIndex);
   const [selected, setSelected] = useState<string | null>(null);
   const [score, setScore] = useState(0);
@@ -120,7 +135,7 @@ export default function BundleWordFillClient({
   const [mounted, setMounted] = useState(false);
   const sentenceAudioRef = useRef<HTMLAudioElement | null>(null);
   const wordSheet = useWordDetailSheet(wordUsageDetails);
-  const current = items[index];
+  const current = sessionItems[index];
   const effectiveMappedWords = useMemo<SentenceMappedWord[]>(() => {
     if (!current) return [];
     if (current.mappedWords && current.mappedWords.length > 0) {
@@ -205,7 +220,7 @@ export default function BundleWordFillClient({
     return shuffle([correctAns, ...chosenDistractors]);
   }, [current, optionItems]);
 
-  const progress = items.length > 0 ? Math.round(((index + 1) / items.length) * 100) : 0;
+  const progress = sessionItems.length > 0 ? Math.round(((index + 1) / sessionItems.length) * 100) : 0;
   const isCorrect = selected === current?.usedAs;
   const audioSrc = getPublicUrl(current?.audioUrl || null);
   const shouldShowDictionaryForm = current
@@ -269,6 +284,11 @@ export default function BundleWordFillClient({
     const answerIsCorrect = option.toLowerCase().trim() === current.usedAs.toLowerCase().trim();
     if (answerIsCorrect) {
       setScore((value) => value + 1);
+      if (isLoggedIn && !current.hasStar) {
+        setNewlyStarredIds((prev) => (prev.includes(current.id) ? prev : [...prev, current.id]));
+      }
+    } else {
+      setMissedIds((prev) => (prev.includes(current.id) ? prev : [...prev, current.id]));
     }
     if (isLoggedIn) {
       if (onRecordResult) {
@@ -282,7 +302,7 @@ export default function BundleWordFillClient({
 
   const goNext = () => {
     wordSheet.closeSheet();
-    if (index + 1 >= items.length) {
+    if (index + 1 >= sessionItems.length) {
       setFinished(true);
       onFinish?.();
       return;
@@ -291,8 +311,22 @@ export default function BundleWordFillClient({
     setSelected(null);
   };
 
+  const retryMissed = () => {
+    const missed = sessionItems.filter((item) => missedIds.includes(item.id));
+    if (missed.length === 0) return;
+    wordSheet.closeSheet();
+    setSessionItems(missed);
+    setMissedIds([]);
+    setIndex(0);
+    setSelected(null);
+    setScore(0);
+    setFinished(false);
+  };
+
   const retry = () => {
     wordSheet.closeSheet();
+    setSessionItems(items);
+    setMissedIds([]);
     setIndex(0);
     setSelected(null);
     setScore(0);
@@ -301,40 +335,40 @@ export default function BundleWordFillClient({
 
   const backLink = backHref || (bundleId ? `/bundles/${bundleId}/wordfill` : '/bundles');
 
+  usePracticeEnterKey({
+    enabled: Boolean(mounted && current && !finished && selected && !wordSheet.selectedMapping),
+    onEnter: goNext,
+  });
+
   if (!current) {
     return <Empty bundleId={bundleId} backHref={backLink} title={title} text={t.empty} back={t.back} />;
   }
 
   if (finished) {
     return (
-      <div className="mx-auto flex min-h-[60vh] max-w-xl flex-col items-center justify-center gap-5 text-center">
+      <div className="mx-auto flex min-h-[60vh] max-w-xl flex-col items-center justify-center gap-5 px-4 text-center">
         <p className="text-xs font-bold uppercase text-[#2f7d4a] dark:text-emerald-400">{headerEyebrow || t.mode}</p>
         <h1 className="text-3xl font-bold text-zinc-950 dark:text-zinc-50">{t.done}</h1>
-        <p className="text-lg font-bold text-zinc-700 dark:text-zinc-300">{t.score(score, items.length)}</p>
-        <div className="flex gap-2">
-          {onBack ? (
-            <button
-              type="button"
-              onClick={onBack}
-              className="rounded-lg border border-zinc-200 px-4 py-3 text-sm font-bold text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              {t.chooseSet}
-            </button>
-          ) : (
-            <Link
-              href={backLink}
-              className="rounded-lg border border-zinc-200 px-4 py-3 text-sm font-bold text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              {t.chooseSet}
-            </Link>
-          )}
-          <button
-            onClick={retry}
-            className="rounded-lg bg-[#3f8d54] px-4 py-3 text-sm font-bold text-white transition hover:bg-[#347946] dark:bg-emerald-600 dark:hover:bg-emerald-500"
-          >
-            {t.retry}
-          </button>
-        </div>
+        <p className="text-lg font-bold text-zinc-700 dark:text-zinc-300">{t.score(score, sessionItems.length)}</p>
+        <PracticeCompletionFeedback
+          language={language}
+          isLoggedIn={isLoggedIn}
+          earnedNewStars={newlyStarredIds.length}
+        />
+        <PracticeCompletionActions
+          language={language}
+          bundleId={bundleId}
+          backHref={backLink}
+          onBack={onBack}
+          nextAction={nextAction}
+          nextBundle={nextBundle}
+          blogPostHref={blogPostHref}
+          missedCount={missedIds.length}
+          onRetryMissed={retryMissed}
+          onRetryAll={retry}
+          chooseSetLabel={t.chooseSet}
+          retryAllLabel={t.retry}
+        />
       </div>
     );
   }
@@ -373,7 +407,7 @@ export default function BundleWordFillClient({
 
       <section className="rounded-2xl border border-zinc-100 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900 dark:shadow-black/20">
         <p className="text-xs font-bold uppercase text-zinc-400 dark:text-zinc-500">
-          {index + 1} / {items.length}
+          {index + 1} / {sessionItems.length}
         </p>
         <p className="mt-4 text-sm font-semibold text-[#2f7d4a] dark:text-emerald-400">{t.prompt}</p>
         <div className="mt-3 flex items-start gap-3">
@@ -472,6 +506,18 @@ export default function BundleWordFillClient({
                 {current.usedAs}
                 {shouldShowDictionaryForm && ` (${t.dictionaryFormLabel}: ${current.targetWord})`}
               </button>
+              {blogPostHref && (
+                <Link
+                  href={blogPostHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-0.5 inline-flex w-fit items-center gap-1 text-xs font-bold text-[#2f7d4a] hover:underline dark:text-emerald-400"
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  <span>{language === 'ko' ? '문법 해설 보기' : 'Grammar guide'}</span>
+                  <ExternalLink className="h-3 w-3" />
+                </Link>
+              )}
             </span>
           )}
         </div>
@@ -490,7 +536,8 @@ export default function BundleWordFillClient({
         disabled={!selected}
         className="ml-auto inline-flex items-center gap-2 rounded-lg bg-[#3f8d54] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#347946] disabled:opacity-40 dark:bg-emerald-600 dark:hover:bg-emerald-500"
       >
-        {index + 1 >= items.length ? t.finish : t.next}
+        <span>{index + 1 >= sessionItems.length ? t.finish : t.next}</span>
+        {selected && <span className="hidden rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-bold md:inline">Enter ↵</span>}
         <ChevronRight className="h-4 w-4" />
       </button>
     </div>

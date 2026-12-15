@@ -5,6 +5,7 @@ import { PracticeModeIcon } from '@/components/practice/PracticeModeIcon';
 
 import { getBundleListeningState } from '@/lib/practice/bundle-listening';
 import { calculateBundleCompletion } from '@/lib/practice/bundle-completion';
+import { buildDirectPracticeHref } from '@/lib/practice/direct-href';
 import { getBundleStarProgress, getTotalPlayCount, type BundleWordProgress } from '@/lib/practice/progress';
 import { PRACTICE_REGISTRY, PRACTICE_MODES, isBundlePracticeMode } from '@/lib/practice/registry';
 import { getNextIncompletePracticeMode } from './practice-session';
@@ -23,6 +24,7 @@ import {
   Layers,
   Lock,
   RotateCcw,
+  Sparkles,
   Star,
 } from 'lucide-react';
 import { getBundleLevelDisplay } from '@/lib/bundle-level';
@@ -30,6 +32,7 @@ import { estimateBundleMinutes, getBundleDescription, getBundleTitle, getCategor
 import type { BundleProgressSummary } from '@/lib/supabase/services/bundle-progress';
 import type { BundleAccessResult } from '@/lib/bundle-access';
 import type { LinkedBlogPostSummary } from '@/lib/supabase/services/blog';
+import type { RecommendedNextBundle } from '@/lib/supabase/services/bundles';
 
 interface BundleDetailHubClientProps {
   fromLearn?: boolean;
@@ -47,6 +50,7 @@ interface BundleDetailHubClientProps {
     nextReviewAt: string | null;
   };
   linkedBlogPost?: LinkedBlogPostSummary | null;
+  nextRecommendedBundle?: RecommendedNextBundle | null;
 }
 
 const copy = {
@@ -217,6 +221,7 @@ export default function BundleDetailHubClient({
   wordProgress,
   reviewSummary,
   linkedBlogPost = null,
+  nextRecommendedBundle = null,
   fromLearn = false,
 }: BundleDetailHubClientProps) {
   const [showProgressInfo, setShowProgressInfo] = useState(false);
@@ -259,10 +264,30 @@ export default function BundleDetailHubClient({
   const learnHref = progress.currentBundleItemId
     ? `/bundles/${bundle.id}/learn?item=${progress.currentBundleItemId}`
     : `/bundles/${bundle.id}/learn`;
-  const quizHref = `/bundles/${bundle.id}/quiz`;
   const nextPracticeMode = getNextIncompletePracticeMode(practiceStars.modes);
-  const nextPracticePath = PRACTICE_REGISTRY[nextPracticeMode]?.path || 'quiz';
-  const practiceHref = `/bundles/${bundle.id}/${nextPracticePath}`;
+  const nextModeStats = practiceStars.modes.find((mode) => mode.mode === nextPracticeMode);
+  const nextModeRemaining = nextModeStats ? Math.max(0, nextModeStats.max - nextModeStats.earned) : 0;
+  const remainingWords = Math.max(0, completion.wordProgress.total - completion.wordProgress.completed);
+  const reviewQuizHref = buildDirectPracticeHref(bundle.id, 'quiz', {
+    remainingCount: 0,
+    totalCount: items.length,
+    isLoggedIn,
+  });
+  const reviewSpellingHref = buildDirectPracticeHref(bundle.id, 'spelling', {
+    remainingCount: 0,
+    totalCount: completion.wordProgress.total,
+    isLoggedIn,
+  });
+  const directPracticeHref = buildDirectPracticeHref(bundle.id, nextPracticeMode, {
+    remainingCount: nextModeRemaining,
+    totalCount: nextModeStats?.max ?? items.length,
+    isLoggedIn,
+  });
+  const directWordsHref = buildDirectPracticeHref(bundle.id, 'spelling', {
+    remainingCount: remainingWords,
+    totalCount: completion.wordProgress.total,
+    isLoggedIn,
+  });
   const canAccessLearning = access.canView;
   const gatedHref = access.reason === 'login_required'
     ? `/auth/login?redirectTo=${encodeURIComponent(learnHref)}`
@@ -281,22 +306,22 @@ export default function BundleDetailHubClient({
 
   if (canAccessLearning) {
     if (isCompleted) {
-      primaryActionHref = practiceStars.max > 0 ? quizHref : `/bundles/${bundle.id}/spelling`;
+      primaryActionHref = practiceStars.max > 0 ? reviewQuizHref : reviewSpellingHref;
       primaryActionLabel = practiceStars.max > 0 ? t.primaryReviewQuiz : t.reviewWords;
       secondaryActionHref = progress.totalItems > 0 ? learnHref : null;
       secondaryActionLabel = progress.totalItems > 0 ? (listening.hasListened ? t.listenAgain : t.listenStart) : null;
     } else if (completion.wordProgress.total > 0 && (completion.sentenceCompleted || practiceStars.max === 0)) {
-      primaryActionHref = `/bundles/${bundle.id}/spelling`;
+      primaryActionHref = directWordsHref;
       primaryActionLabel = t.primaryWords;
     } else if (hasStudied) {
-      primaryActionHref = practiceHref;
+      primaryActionHref = directPracticeHref;
       primaryActionLabel = t.primaryContinueModes[nextPracticeMode] || t.primaryContinueQuiz;
       secondaryActionHref = learnHref;
       secondaryActionLabel = listening.hasListened ? t.secondaryListen(currentItemStep) : t.listenStart;
     } else {
       primaryActionHref = learnHref;
       primaryActionLabel = t.primaryStartListening;
-      secondaryActionHref = practiceHref;
+      secondaryActionHref = directPracticeHref;
       secondaryActionLabel = t.secondaryModes[nextPracticeMode] || t.secondaryQuiz;
     }
   }
@@ -396,7 +421,7 @@ export default function BundleDetailHubClient({
         </div>
 
         {linkedBlogPost && (
-          <div className="relative z-20 mx-5 mb-5 mt-3.5 lg:mx-8 lg:mb-7 lg:mt-5">
+          <div className={`relative z-20 mx-5 mt-3.5 lg:mx-8 lg:mt-5 ${isCompleted && nextRecommendedBundle ? 'mb-3' : 'mb-5 lg:mb-7'}`}>
             <Link
               href={`/blog/${linkedBlogPost.slug}?bundleId=${bundle.id}`}
               className="group flex items-center justify-between gap-3 rounded-2xl border border-emerald-200/80 bg-[#f4faf5] p-3.5 transition hover:border-emerald-300 hover:bg-[#ebf6ee] dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:hover:border-emerald-800 dark:hover:bg-emerald-950/50 lg:px-5 lg:py-4"
@@ -422,6 +447,52 @@ export default function BundleDetailHubClient({
               </div>
               <span className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-white/90 px-3 py-2 text-xs font-bold text-[#2f7d4a] shadow-sm ring-1 ring-emerald-200/70 transition group-hover:bg-white dark:bg-zinc-900/80 dark:text-emerald-300 dark:ring-emerald-800/60">
                 <span className="hidden sm:inline">{t.grammarGuideCta}</span>
+                <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+              </span>
+            </Link>
+          </div>
+        )}
+
+        {isCompleted && nextRecommendedBundle && (
+          <div className="relative z-20 mx-5 mb-5 mt-3.5 lg:mx-8 lg:mb-7 lg:mt-5">
+            <Link
+              href={`/bundles/${nextRecommendedBundle.id}`}
+              className="group flex items-center justify-between gap-3 rounded-2xl border border-amber-200/80 bg-[#fffaf1] p-3.5 transition hover:border-amber-300 hover:bg-[#fef3dc] dark:border-amber-900/50 dark:bg-amber-950/20 dark:hover:border-amber-800 dark:hover:bg-amber-950/40 lg:px-5 lg:py-4"
+            >
+              <div className="flex min-w-0 items-center gap-3.5">
+                {nextRecommendedBundle.thumbnail_url ? (
+                  <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl bg-zinc-100 dark:bg-zinc-800">
+                    <Image
+                      src={nextRecommendedBundle.thumbnail_url}
+                      alt={(language === 'en' ? nextRecommendedBundle.title_en : nextRecommendedBundle.title) || nextRecommendedBundle.title}
+                      fill
+                      className="object-cover"
+                      sizes="44px"
+                    />
+                  </div>
+                ) : (
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300">
+                    <Sparkles className="h-5 w-5" />
+                  </span>
+                )}
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold text-amber-700 dark:text-amber-300">
+                      {language === 'ko' ? '다음 추천 번들로 이어가기' : 'Continue to Next Bundle'}
+                    </span>
+                    {nextRecommendedBundle.level != null && (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-900/60 dark:text-amber-200">
+                        {getBundleLevelDisplay(nextRecommendedBundle.level, language).shortLabel}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 truncate text-sm font-bold text-zinc-900 group-hover:text-amber-800 dark:text-zinc-100 dark:group-hover:text-amber-200 lg:text-base">
+                    {(language === 'en' ? nextRecommendedBundle.title_en : nextRecommendedBundle.title) || nextRecommendedBundle.title}
+                  </p>
+                </div>
+              </div>
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-white/90 px-3 py-2 text-xs font-bold text-amber-800 shadow-sm ring-1 ring-amber-200/70 transition group-hover:bg-white dark:bg-zinc-900/80 dark:text-amber-200 dark:ring-amber-800/60">
+                <span className="hidden sm:inline">{language === 'ko' ? '학습 시작' : 'Start'}</span>
                 <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
               </span>
             </Link>

@@ -1218,3 +1218,94 @@ export async function updateBundleStudyWords(bundleId: string, wordIds: number[]
   return true;
 }
 
+export interface RecommendedNextBundle {
+  id: string;
+  title: string;
+  title_en: string | null;
+  level: number | null;
+  thumbnail_url: string | null;
+  categoryName: string;
+  categoryNameEn: string | null;
+}
+
+export async function getNextRecommendedBundle(
+  currentBundle: { id: string; category_id?: string | null; level?: number | null },
+  userId?: string | null,
+): Promise<RecommendedNextBundle | null> {
+  const supabase = createAdminClient();
+  const [{ data: candidates, error }, interactionsRes] = await Promise.all([
+    supabase
+      .from('bundle')
+      .select(`
+        id,
+        title,
+        title_en,
+        level,
+        category_id,
+        thumbnail_url,
+        order_index,
+        created_at,
+        bundle_category(id, name, name_en)
+      `)
+      .eq('is_published', true)
+      .neq('id', currentBundle.id)
+      .order('order_index', { ascending: true })
+      .order('created_at', { ascending: true }),
+    userId
+      ? supabase
+          .from('user_bundle_interactions')
+          .select('bundle_id, is_started, is_completed, last_studied_at')
+          .eq('user_id', userId)
+      : Promise.resolve({ data: [] as any[], error: null }),
+  ]);
+
+  if (error || !candidates || candidates.length === 0) {
+    return null;
+  }
+
+  const interactionByBundleId = new Map<string, { is_started?: boolean; is_completed?: boolean; last_studied_at?: string | null }>(
+    (interactionsRes.data || []).map((row: any) => [String(row.bundle_id), row]),
+  );
+
+  const currentLevel = typeof currentBundle.level === 'number' ? currentBundle.level : 1;
+  const available = candidates.filter((row: any) => !interactionByBundleId.get(String(row.id))?.is_completed);
+  if (available.length === 0) return null;
+
+  available.sort((a: any, b: any) => {
+    const aInt = interactionByBundleId.get(String(a.id));
+    const bInt = interactionByBundleId.get(String(b.id));
+    const aStudied = Boolean(aInt?.is_started || aInt?.last_studied_at);
+    const bStudied = Boolean(bInt?.is_started || bInt?.last_studied_at);
+    if (aStudied !== bStudied) return Number(aStudied) - Number(bStudied);
+
+    const aSameCat = Boolean(currentBundle.category_id && a.category_id === currentBundle.category_id);
+    const bSameCat = Boolean(currentBundle.category_id && b.category_id === currentBundle.category_id);
+    if (aSameCat !== bSameCat) return Number(bSameCat) - Number(aSameCat);
+
+    const aLevel = typeof a.level === 'number' ? a.level : 1;
+    const bLevel = typeof b.level === 'number' ? b.level : 1;
+    const aForward = aLevel >= currentLevel ? aLevel - currentLevel : 100 + (currentLevel - aLevel);
+    const bForward = bLevel >= currentLevel ? bLevel - currentLevel : 100 + (currentLevel - bLevel);
+    if (aForward !== bForward) return aForward - bForward;
+
+    const aOrder = typeof a.order_index === 'number' ? a.order_index : 9999;
+    const bOrder = typeof b.order_index === 'number' ? b.order_index : 9999;
+    if (aOrder !== bOrder) return aOrder - bOrder;
+
+    return String(a.created_at || '').localeCompare(String(b.created_at || ''));
+  });
+
+  const best = available[0] as any;
+  const category = Array.isArray(best.bundle_category) ? best.bundle_category[0] : best.bundle_category;
+
+  return {
+    id: String(best.id),
+    title: best.title || best.title_en || 'Untitled Bundle',
+    title_en: best.title_en || null,
+    level: typeof best.level === 'number' ? best.level : null,
+    thumbnail_url: best.thumbnail_url || null,
+    categoryName: category?.name || category?.name_en || '',
+    categoryNameEn: category?.name_en || null,
+  };
+}
+

@@ -3,8 +3,24 @@ import type { HomeBundleLearning } from '@/lib/practice/bundle-home';
 type Language = 'ko' | 'en';
 export function getHomeLearningActionLabel(action: HomeBundleLearning['action'], language: Language) {
   const labels = language === 'ko'
-    ? { words: '단어 연습', 'continue-listening': '이어서 듣기', 'start-listening': '듣기 시작', details: '상세 보기' }
-    : { words: 'Practice words', 'continue-listening': 'Continue listening', 'start-listening': 'Start listening', details: 'View details' };
+    ? {
+        quiz: '문장 퀴즈 풀기',
+        scramble: '단어 배열 풀기',
+        wordfill: '빈칸 채우기',
+        words: '단어 연습',
+        'continue-listening': '이어서 듣기',
+        'start-listening': '듣기 시작',
+        details: '상세 보기',
+      }
+    : {
+        quiz: 'Practice Quiz',
+        scramble: 'Word Scramble',
+        wordfill: 'Word Fill',
+        words: 'Practice words',
+        'continue-listening': 'Continue listening',
+        'start-listening': 'Start listening',
+        details: 'View details',
+      };
   return labels[action];
 }
 

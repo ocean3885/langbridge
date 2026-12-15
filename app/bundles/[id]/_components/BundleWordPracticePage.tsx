@@ -4,13 +4,14 @@ import { getAppUserFromServer, getDisplayLanguage } from '@/lib/auth/app-user';
 import { getBundleAccess } from '@/lib/bundle-access';
 import { PRACTICE_REGISTRY, getPracticeWordTargets } from '@/lib/practice/registry';
 import { getBundleProgressSummary } from '@/lib/supabase/services/bundle-progress';
-import { getBundle, listBundleItems, getBundleStudyWordIds } from '@/lib/supabase/services/bundles';
+import { getBundle, getNextRecommendedBundle, listBundleItems, getBundleStudyWordIds } from '@/lib/supabase/services/bundles';
+import { getLinkedBlogPostSummary } from '@/lib/supabase/services/blog';
 import { listUserWordInteractions } from '@/lib/supabase/services/user-interactions';
 import { listWordUsageDetails } from '@/lib/supabase/services/word-sentence-map';
 import type { ReviewWordItem } from '@/lib/supabase/services/learning-review';
 import { getBundleTitle } from '../../bundle-utils';
 import PracticeSessionSelector from './PracticeSessionSelector';
-import { filterPracticeItems, getPracticeSessionCounts, isPracticeSessionMode } from '../practice-session';
+import { filterPracticeItems, getNextBundlePracticeAction, getPracticeSessionCounts, isPracticeSessionMode } from '../practice-session';
 
 export interface BundleWordPracticePageProps {
   params: Promise<{ id: string }>;
@@ -47,6 +48,9 @@ export default async function BundleWordPracticePage({ params, searchParams, pra
     return <PracticeSessionSelector bundleId={bundle.id} title={title} modeName={definition.label} basePath={basePath} language={language} target="word" counts={getPracticeSessionCounts(targets, interactions, practiceMode, cursor, progress.completion?.completedWordIds || [])} />;
   }
   let sessionTargets = filterPracticeItems(targets, interactions, effectiveMode, practiceMode, progress.completion?.completedWordIds || []);
+  if (effectiveMode === 'incomplete' && sessionTargets.length === 0 && targets.length > 0) {
+    return <PracticeSessionSelector bundleId={bundle.id} title={title} modeName={definition.label} basePath={basePath} language={language} target="word" counts={getPracticeSessionCounts(targets, interactions, practiceMode, cursor, progress.completion?.completedWordIds || [])} />;
+  }
   // Resume before applying the count so the saved word cannot fall outside the session.
   if (effectiveMode === 'resume' && cursor) {
     const index = sessionTargets.findIndex(target => target.id === cursor);
@@ -63,6 +67,20 @@ export default async function BundleWordPracticePage({ params, searchParams, pra
     audio_url: audioUrl, proficiency_level: 0, incorrect_count: 0, streak_count: 0,
   }));
   const byId = new Map(optionItems.map(item => [String(item.id), item]));
+  const nextAction = getNextBundlePracticeAction({
+    bundleId: bundle.id,
+    currentMode: practiceMode,
+    items,
+    interactions: progress.itemInteractions,
+    language,
+    completion: progress.completion,
+    directStart: true,
+    isLoggedIn: Boolean(user),
+  });
+  const [linkedBlogPost, nextBundle] = await Promise.all([
+    bundle.blog_post_slug ? getLinkedBlogPostSummary(bundle.blog_post_slug) : Promise.resolve(null),
+    !nextAction ? getNextRecommendedBundle(bundle, user?.id) : Promise.resolve(null),
+  ]);
   return <WordPracticeClient
     key={`${practiceMode}:${effectiveMode}:${count || ''}`}
     initialItems={sessionTargets.map(target => byId.get(target.id)!)}
@@ -70,6 +88,15 @@ export default async function BundleWordPracticePage({ params, searchParams, pra
     wordUsageDetails={details}
     availableReviewCount={sessionTargets.length}
     language={language}
-    bundleSession={{ bundleId: bundle.id, title, mode: practiceMode, isLoggedIn: Boolean(user), bundleItemIds: Object.fromEntries(targets.map(target => [target.word.id, target.bundleItemId])) }}
+    bundleSession={{
+      bundleId: bundle.id,
+      title,
+      mode: practiceMode,
+      isLoggedIn: Boolean(user),
+      bundleItemIds: Object.fromEntries(targets.map(target => [target.word.id, target.bundleItemId])),
+      nextAction,
+      nextBundle,
+      blogPostHref: linkedBlogPost ? `/blog/${linkedBlogPost.slug}?bundleId=${bundle.id}` : null,
+    }}
   />;
 }

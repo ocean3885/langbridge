@@ -2,11 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Check, ChevronLeft, RotateCcw, Shuffle, Trophy, Volume2, X } from 'lucide-react';
+import { ArrowLeft, BookOpen, Check, ChevronLeft, ExternalLink, RotateCcw, Shuffle, Trophy, Volume2, X } from 'lucide-react';
 import { ScrambleRevealActions, ScrambleRevealedAnswer } from '@/components/practice/ScrambleReveal';
 import { CharacterAsset } from '@/components/assets/CharacterAsset';
 import { buildScrambleQuestion, getScrambleInstruction, isScrambleAnswerCorrect } from '@/lib/practice/scramble';
 import { ScrambleQuestion, type ScrambleToken } from '@/components/practice/ScrambleQuestion';
+import { PracticeCompletionActions } from '@/components/practice/PracticeCompletionActions';
+import { PracticeCompletionFeedback } from '@/components/practice/PracticeCompletionFeedback';
+import { usePracticeEnterKey } from '@/components/practice/usePracticeEnterKey';
+import type { NextPracticeAction } from '@/app/bundles/[id]/practice-session';
+import type { RecommendedNextBundle } from '@/lib/supabase/services/bundles';
 import {
   InteractiveSentenceExtras,
   InteractiveSentenceText,
@@ -22,6 +27,7 @@ export interface ScrambleItem {
   audioUrl: string | null;
   proficiencyLevel?: number;
   mappedWords?: SentenceMappedWord[];
+  hasStar?: boolean;
 }
 
 export interface WordToken {
@@ -42,6 +48,9 @@ export interface BundleScrambleClientProps {
   onRecordCurrentItem?: (itemId: string) => void;
   onFinish?: (total: number) => void;
   headerEyebrow?: string;
+  nextAction?: NextPracticeAction | null;
+  nextBundle?: RecommendedNextBundle | null;
+  blogPostHref?: string | null;
 }
 
 const copy = {
@@ -92,9 +101,15 @@ export default function BundleScrambleClient({
   onRecordCurrentItem,
   onFinish,
   headerEyebrow,
+  nextAction = null,
+  nextBundle = null,
+  blogPostHref = null,
 }: BundleScrambleClientProps) {
   const t = copy[language];
-  const initialIndex = initialItemId ? Math.max(0, items.findIndex((item) => item.id === initialItemId)) : 0;
+  const [sessionItems, setSessionItems] = useState(items);
+  const [missedIds, setMissedIds] = useState<string[]>([]);
+  const [newlyStarredIds, setNewlyStarredIds] = useState<string[]>([]);
+  const initialIndex = initialItemId ? Math.max(0, sessionItems.findIndex((item) => item.id === initialItemId)) : 0;
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [selectedWords, setSelectedWords] = useState<WordToken[]>([]);
   const [availableWords, setAvailableWords] = useState<WordToken[]>([]);
@@ -105,13 +120,13 @@ export default function BundleScrambleClient({
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const wordSheet = useWordDetailSheet();
-  const itemsRef = useRef(items);
-  itemsRef.current = items;
+  const itemsRef = useRef(sessionItems);
+  itemsRef.current = sessionItems;
 
-  const currentItem = items[currentIndex];
+  const currentItem = sessionItems[currentIndex];
   const question = useMemo(() => buildScrambleQuestion(currentItem?.sentence || '', currentItem?.proficiencyLevel), [currentItem]);
   const correctWords = useMemo(() => question.tokens.map(token => token.text), [question]);
-  const progressPercent = items.length > 0 ? Math.round((completedCount / items.length) * 100) : 0;
+  const progressPercent = sessionItems.length > 0 ? Math.round((completedCount / sessionItems.length) * 100) : 0;
 
   const answerSlots = useMemo(() => {
     if (hintSlots.size === 0) return null;
@@ -198,7 +213,12 @@ export default function BundleScrambleClient({
     const isCorrect = isScrambleAnswerCorrect(question, selectedWords);
     setResult(isCorrect ? 'correct' : 'wrong');
     if (isCorrect) {
+      if (isLoggedIn && !currentItem.hasStar) {
+        setNewlyStarredIds((prev) => (prev.includes(currentItem.id) ? prev : [...prev, currentItem.id]));
+      }
       playCurrentAudio();
+    } else {
+      setMissedIds((prev) => (prev.includes(currentItem.id) ? prev : [...prev, currentItem.id]));
     }
     if (isLoggedIn) {
       if (onRecordResult) {
@@ -212,6 +232,7 @@ export default function BundleScrambleClient({
   const revealAnswer = () => {
     if (result) return;
     setResult('revealed');
+    setMissedIds((prev) => (prev.includes(currentItem.id) ? prev : [...prev, currentItem.id]));
     if (isLoggedIn) {
       if (onRecordResult) {
         onRecordResult(currentItem.id, false);
@@ -228,13 +249,13 @@ export default function BundleScrambleClient({
   };
 
   const goNext = () => {
-    if (currentIndex + 1 >= items.length) {
-      setCompletedCount(items.length);
+    if (currentIndex + 1 >= sessionItems.length) {
+      setCompletedCount(sessionItems.length);
       setIsFinished(true);
-      if (onFinish) onFinish(items.length);
+      if (onFinish) onFinish(sessionItems.length);
       return;
     }
-    setCompletedCount((value) => Math.min(items.length, value + 1));
+    setCompletedCount((value) => Math.min(sessionItems.length, value + 1));
     setCurrentIndex((value) => value + 1);
   };
 
@@ -243,8 +264,24 @@ export default function BundleScrambleClient({
     wordSheet.openWord(mapping);
   }, [wordSheet]);
 
+  const retryMissed = () => {
+    const missed = sessionItems.filter((item) => missedIds.includes(item.id));
+    if (missed.length === 0) return;
+    wordSheet.closeSheet();
+    itemsRef.current = missed;
+    setSessionItems(missed);
+    setMissedIds([]);
+    setCurrentIndex(0);
+    setCompletedCount(0);
+    setIsFinished(false);
+    initQuestion(0);
+  };
+
   const resetAll = () => {
     wordSheet.closeSheet();
+    itemsRef.current = items;
+    setSessionItems(items);
+    setMissedIds([]);
     setCurrentIndex(0);
     setCompletedCount(0);
     setIsFinished(false);
@@ -253,38 +290,47 @@ export default function BundleScrambleClient({
 
   const backLink = backHref || (bundleId ? `/bundles/${bundleId}/scramble` : '/bundles');
 
+  usePracticeEnterKey({
+    enabled: Boolean(currentItem && !isFinished && !wordSheet.selectedMapping && (result || (availableWords.length === 0 && selectedWords.length > 0))),
+    onEnter: () => {
+      if (result) {
+        goNext();
+      } else {
+        checkAnswer();
+      }
+    },
+  });
+
   if (!currentItem) {
     return <Empty bundleId={bundleId} backHref={backLink} title={title} text={t.empty} back={t.back} />;
   }
 
   if (isFinished) {
     return (
-      <div className="mx-auto flex min-h-[60vh] max-w-xl flex-col items-center justify-center gap-5 text-center">
+      <div className="mx-auto flex min-h-[60vh] max-w-xl flex-col items-center justify-center gap-5 px-4 text-center">
         <Trophy className="h-16 w-16 text-amber-500" />
         <p className="text-xs font-bold uppercase text-[#2f7d4a] dark:text-emerald-400">{headerEyebrow || t.mode}</p>
         <h1 className="text-3xl font-black text-zinc-950 dark:text-zinc-50">{t.done}</h1>
-        <p className="text-sm font-semibold text-zinc-500 dark:text-zinc-400">{t.doneDesc(items.length)}</p>
-        <div className="flex gap-2">
-          {onBack ? (
-            <button
-              type="button"
-              onClick={onBack}
-              className="rounded-lg border border-zinc-200 px-4 py-3 text-sm font-bold text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              {t.chooseSet}
-            </button>
-          ) : (
-            <Link
-              href={backLink}
-              className="rounded-lg border border-zinc-200 px-4 py-3 text-sm font-bold text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              {t.chooseSet}
-            </Link>
-          )}
-          <button onClick={resetAll} className="rounded-lg bg-[#3f8d54] px-4 py-3 text-sm font-black text-white transition hover:bg-[#347946] dark:bg-emerald-600 dark:hover:bg-emerald-500">
-            {t.retry}
-          </button>
-        </div>
+        <p className="text-sm font-semibold text-zinc-500 dark:text-zinc-400">{t.doneDesc(sessionItems.length)}</p>
+        <PracticeCompletionFeedback
+          language={language}
+          isLoggedIn={isLoggedIn}
+          earnedNewStars={newlyStarredIds.length}
+        />
+        <PracticeCompletionActions
+          language={language}
+          bundleId={bundleId}
+          backHref={backLink}
+          onBack={onBack}
+          nextAction={nextAction}
+          nextBundle={nextBundle}
+          blogPostHref={blogPostHref}
+          missedCount={missedIds.length}
+          onRetryMissed={retryMissed}
+          onRetryAll={resetAll}
+          chooseSetLabel={t.chooseSet}
+          retryAllLabel={t.retry}
+        />
       </div>
     );
   }
@@ -319,7 +365,7 @@ export default function BundleScrambleClient({
       </div>
 
       <ScrambleQuestion
-        eyebrow={`${currentIndex + 1} / ${items.length}`}
+        eyebrow={`${currentIndex + 1} / ${sessionItems.length}`}
         promptLabel={getScrambleInstruction(question.grouped, language)}
         prompt={<h2 className="text-xl font-black leading-relaxed text-zinc-950 dark:text-zinc-50">{currentItem.translation}</h2>}
         answerSlots={
@@ -432,6 +478,18 @@ export default function BundleScrambleClient({
                 onSelectWord={handleSelectWord}
                 className="mt-0.5"
               />
+              {blogPostHref && (
+                <Link
+                  href={blogPostHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1 inline-flex w-fit items-center gap-1 text-xs font-bold text-[#2f7d4a] hover:underline dark:text-emerald-400"
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  <span>{language === 'ko' ? '문법 해설 보기' : 'Grammar guide'}</span>
+                  <ExternalLink className="h-3 w-3" />
+                </Link>
+              )}
             </span>
           )}
           {currentItem.audioUrl && (
@@ -479,6 +537,14 @@ export default function BundleScrambleClient({
           <button onClick={checkAnswer} disabled={availableWords.length > 0 || selectedWords.length === 0} className="rounded-lg bg-[#3f8d54] px-4 py-3 text-sm font-black text-white transition hover:bg-[#347946] disabled:opacity-40 dark:bg-emerald-600 dark:hover:bg-emerald-500">
             {t.check}
           </button>
+        )}
+
+        {(result || (availableWords.length === 0 && selectedWords.length > 0)) && (
+          <div className="hidden justify-end md:flex">
+            <span className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-1 text-[11px] font-semibold text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500">
+              Enter ↵
+            </span>
+          </div>
         )}
 
 

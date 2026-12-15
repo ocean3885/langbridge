@@ -4,12 +4,14 @@ import { notFound, redirect } from 'next/navigation';
 import { getAppUserFromServer, getDisplayLanguage } from '@/lib/auth/app-user';
 import { getBundleAccess } from '@/lib/bundle-access';
 import { getBundleProgressSummary } from '@/lib/supabase/services/bundle-progress';
-import { getBundle, listBundleItemsWithDistractors } from '@/lib/supabase/services/bundles';
+import { getBundle, getNextRecommendedBundle, listBundleItemsWithDistractors } from '@/lib/supabase/services/bundles';
+import { getLinkedBlogPostSummary } from '@/lib/supabase/services/blog';
+import { hasEarnedPracticeStar } from '@/lib/practice/progress';
 import { listWordUsageDetails } from '@/lib/supabase/services/word-sentence-map';
 import { getBundleTitle } from '../../bundle-utils';
 import { formatWordMeaning } from '@/lib/word-meaning';
 import PracticeSessionSelector from '../_components/PracticeSessionSelector';
-import { filterPracticeItems, getPracticeModeStarProgress, getPracticeSessionCounts, isPracticeSessionMode } from '../practice-session';
+import { filterPracticeItems, getNextBundlePracticeAction, getPracticeModeStarProgress, getPracticeSessionCounts, isPracticeSessionMode } from '../practice-session';
 import BundleWordFillClient from './BundleWordFillClient';
 
 interface BundleWordFillPageProps {
@@ -92,25 +94,60 @@ export default async function BundleWordFillPage({ params, searchParams }: Bundl
   }
 
   const filteredItems = filterPracticeItems(wordFillItems, progress.itemInteractions, effectiveMode, 'wordfill');
+  if (effectiveMode === 'incomplete' && filteredItems.length === 0 && wordFillItems.length > 0) {
+    return (
+      <PracticeSessionSelector
+        bundleId={bundle.id}
+        title={title}
+        modeName="Word Fill"
+        basePath={`/bundles/${bundle.id}/wordfill`}
+        language={language}
+        counts={getPracticeSessionCounts(wordFillItems, progress.itemInteractions, 'wordfill', progress.currentPracticeItemIds.wordfill)}
+        starProgress={getPracticeModeStarProgress(wordFillItems, progress.itemInteractions, 'wordfill')}
+      />
+    );
+  }
   const sessionItems = limitPracticeItems(filteredItems, count);
-  const wordUsageDetails = await listWordUsageDetails(sessionItems.map((item) => item.wordId));
+  const interactionById = new Map(progress.itemInteractions.map((row) => [row.bundle_item_id, row]));
+  const sessionItemsWithStars = sessionItems.map((item) => ({
+    ...item,
+    hasStar: hasEarnedPracticeStar(interactionById.get(item.id)?.metadata, 'wordfill'),
+  }));
   const initialItemId =
     effectiveMode === 'resume' &&
     progress.currentPracticeItemIds.wordfill &&
     sessionItems.some((item) => item.id === progress.currentPracticeItemIds.wordfill)
       ? progress.currentPracticeItemIds.wordfill
       : null;
+  const nextAction = getNextBundlePracticeAction({
+    bundleId: bundle.id,
+    currentMode: 'wordfill',
+    items: items as unknown as PracticeBundleItem[],
+    interactions: progress.itemInteractions,
+    language,
+    completion: progress.completion,
+    directStart: true,
+    isLoggedIn: Boolean(user),
+  });
+  const [wordUsageDetails, linkedBlogPost, nextBundle] = await Promise.all([
+    listWordUsageDetails(sessionItems.map((item) => item.wordId)),
+    bundle.blog_post_slug ? getLinkedBlogPostSummary(bundle.blog_post_slug) : Promise.resolve(null),
+    !nextAction ? getNextRecommendedBundle(bundle, user?.id) : Promise.resolve(null),
+  ]);
 
   return (
     <BundleWordFillClient
       bundleId={bundle.id}
       title={title}
-      items={sessionItems}
+      items={sessionItemsWithStars}
       optionItems={wordFillItems}
       wordUsageDetails={wordUsageDetails}
       language={language}
       initialItemId={initialItemId}
       isLoggedIn={Boolean(user)}
+      nextAction={nextAction}
+      nextBundle={nextBundle}
+      blogPostHref={linkedBlogPost ? `/blog/${linkedBlogPost.slug}?bundleId=${bundle.id}` : null}
     />
   );
 }

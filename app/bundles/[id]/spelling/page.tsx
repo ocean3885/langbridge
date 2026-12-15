@@ -3,13 +3,14 @@ import { notFound, redirect } from 'next/navigation';
 import { getAppUserFromServer, getDisplayLanguage } from '@/lib/auth/app-user';
 import { getBundleAccess } from '@/lib/bundle-access';
 import { getBundleProgressSummary } from '@/lib/supabase/services/bundle-progress';
-import { getBundle, listBundleItems, getBundleStudyWordIds } from '@/lib/supabase/services/bundles';
+import { getBundle, getNextRecommendedBundle, listBundleItems, getBundleStudyWordIds } from '@/lib/supabase/services/bundles';
+import { getLinkedBlogPostSummary } from '@/lib/supabase/services/blog';
 import { listUserWordInteractions, type UserWordInteraction } from '@/lib/supabase/services/user-interactions';
 import { listWordUsageDetails } from '@/lib/supabase/services/word-sentence-map';
 import { getPublicUrl } from '@/lib/utils';
 import { getBundleTitle } from '../../bundle-utils';
 import PracticeSessionSelector from '../_components/PracticeSessionSelector';
-import { filterPracticeItems, getPracticeSessionCounts, isPracticeSessionMode } from '../practice-session';
+import { filterPracticeItems, getNextBundlePracticeAction, getPracticeSessionCounts, isPracticeSessionMode } from '../practice-session';
 import BundleSpellingClient from './BundleSpellingClient';
 
 interface BundleSpellingItem {
@@ -77,14 +78,41 @@ export default async function BundleSpellingPage({ params, searchParams }: Bundl
   }
 
   const filteredItems = filterPracticeItems(practiceSpellingItems, wordInteractions, effectiveMode, 'spelling', progress.completion?.completedWordIds || []);
+  if (effectiveMode === 'incomplete' && filteredItems.length === 0 && practiceSpellingItems.length > 0) {
+    return (
+      <PracticeSessionSelector
+        bundleId={bundle.id}
+        title={title}
+        modeName="Spelling Scramble"
+        basePath={`/bundles/${bundle.id}/spelling`}
+        language={language}
+        counts={getPracticeSessionCounts(practiceSpellingItems, wordInteractions, 'spelling', progress.currentPracticeItemIds.spelling, progress.completion?.completedWordIds || [])}
+        target="word"
+      />
+    );
+  }
   const sessionItems = limitPracticeItems(filteredItems, count);
-  const wordUsageDetails = await listWordUsageDetails(sessionItems.map((item) => item.wordId));
   const initialItemId =
     effectiveMode === 'resume' &&
     progress.currentPracticeItemIds.spelling &&
     sessionItems.some((item) => item.progressId === progress.currentPracticeItemIds.spelling)
       ? progress.currentPracticeItemIds.spelling
       : null;
+  const nextAction = getNextBundlePracticeAction({
+    bundleId: bundle.id,
+    currentMode: 'spelling',
+    items,
+    interactions: progress.itemInteractions,
+    language,
+    completion: progress.completion,
+    directStart: true,
+    isLoggedIn: Boolean(user),
+  });
+  const [wordUsageDetails, linkedBlogPost, nextBundle] = await Promise.all([
+    listWordUsageDetails(sessionItems.map((item) => item.wordId)),
+    bundle.blog_post_slug ? getLinkedBlogPostSummary(bundle.blog_post_slug) : Promise.resolve(null),
+    !nextAction ? getNextRecommendedBundle(bundle, user?.id) : Promise.resolve(null),
+  ]);
 
   return (
     <BundleSpellingClient
@@ -95,6 +123,9 @@ export default async function BundleSpellingPage({ params, searchParams }: Bundl
       language={language}
       initialItemId={initialItemId}
       isLoggedIn={Boolean(user)}
+      nextAction={nextAction}
+      nextBundle={nextBundle}
+      blogPostHref={linkedBlogPost ? `/blog/${linkedBlogPost.slug}?bundleId=${bundle.id}` : null}
     />
   );
 }

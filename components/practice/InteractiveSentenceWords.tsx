@@ -143,6 +143,7 @@ export function InteractiveSentenceText({
           <button
             key={`w-${idx}-${segment.mapping.word_id}`}
             type="button"
+            data-enter-ignore="true"
             onClick={() => onSelectWord(segment.mapping)}
             className="-mx-0.5 inline cursor-pointer rounded-md px-0.5 text-left underline decoration-[#3f8d54]/65 decoration-dashed decoration-2 underline-offset-4 transition hover:bg-emerald-50 hover:text-[#2f7d4a] hover:decoration-solid focus:outline-none focus:ring-2 focus:ring-emerald-400/60 dark:decoration-emerald-400/65 dark:hover:bg-emerald-950/60 dark:hover:text-emerald-300"
           >
@@ -194,6 +195,7 @@ export function InteractiveSentenceExtras({
             <button
               key={`unmatched-${word.word_id}`}
               type="button"
+              data-enter-ignore="true"
               onClick={() => onSelectWord(word)}
               className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-xs font-semibold text-[#2f7d4a] transition hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
             >

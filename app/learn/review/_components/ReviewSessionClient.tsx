@@ -4,11 +4,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft } from 'lucide-react';
 import { PracticeCountSelector, type PracticeCountValue } from '@/components/practice/PracticeCountSelector';
+import { PracticeCompletionFeedback } from '@/components/practice/PracticeCompletionFeedback';
 import WordPracticeClient from '@/components/practice/WordPracticeClient';
 import SentencesReviewClient from '../sentences/SentencesReviewClient';
 import type { ReviewNeededSummary, ReviewSentenceItem, ReviewWordItem } from '@/lib/supabase/services/learning-review';
 import type { WordUsageDetail } from '@/lib/supabase/services/word-sentence-map';
-import { selectReviewItems, sentenceReviewItems, type SentenceReviewMode } from '@/lib/learning/review-session';
+import { selectReviewItems, sentenceReviewItems, summarizeReviewSessionOutcomes, type SentenceReviewMode } from '@/lib/learning/review-session';
 import type { ReviewResult } from '@/lib/learning/review-result';
 import type { PracticeMode } from '@/lib/practice/registry';
 import { requestReviewJson } from '@/lib/learning/review-request';
@@ -203,6 +204,9 @@ export default function ReviewSessionClient({ type, items, availableCount, langu
   if (phase === 'finished') {
     const correct = attempts.filter(a => a.payload.correct).length;
     const wrongIds = new Set(attempts.filter(a => !a.payload.correct).map(a => Number(a.payload.targetId)));
+    const outcomes = !rehearsal && !readOnly && attempts.length > 0
+      ? summarizeReviewSessionOutcomes(active, attempts.map(a => ({ targetId: a.payload.targetId, mode: a.payload.mode, correct: a.payload.correct })))
+      : null;
     const remaining = summary ? type === 'words' ? summary.availableWords : summary.availableSentences : 0;
     const other = summary ? type === 'words' ? summary.availableSentences : summary.availableWords : 0;
     const otherType = type === 'words' ? 'sentences' : 'words';
@@ -218,7 +222,32 @@ export default function ReviewSessionClient({ type, items, availableCount, langu
       {rehearsal ? <p>{ko ? '수고했어요! 다음 복습을 이어가거나 잠깐 쉬어가세요.' : 'Nice work! Continue reviewing or take a break.'}</p> : readOnly ? <p>{ko ? '읽어본 문장을 퀴즈로도 확인해볼까요?' : 'Ready to check what you remember with a quiz?'}</p> : <>
         <p className="text-lg font-bold">{mode === 'flashcard' ? (ko ? `${attempts.length}개 중 ${correct}개를 기억했어요.` : `Self-assessment: remembered ${correct} of ${attempts.length}`) : (ko ? `${attempts.length}개 중 ${correct}개를 처음에 맞혔어요.` : `First attempt: ${correct} of ${attempts.length} correct`)}</p>
         <p>{ko ? `${wrongIds.size > 0 ? `헷갈렸던 표현 ${wrongIds.size}개를 다시 확인해보세요.` : ''}${total > attempts.length ? ` 아직 풀지 않은 ${total - attempts.length}개는 다음에 이어갈 수 있어요.` : ''}` : `${wrongIds.size > 0 ? `Take another look at ${wrongIds.size} tricky items. ` : ''}${total > attempts.length ? `You can review the remaining ${total - attempts.length} another time.` : ''}`}</p>
+        {outcomes && (
+          <div className="flex flex-wrap gap-2">
+            {outcomes.leveledUp > 0 && (
+              <span className="inline-flex items-center rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-[#2f7d4a] dark:bg-emerald-950/50 dark:text-emerald-300">
+                {ko ? `숙련도 상승 ${outcomes.leveledUp}개` : `Leveled up: ${outcomes.leveledUp}`}
+              </span>
+            )}
+            {outcomes.maintained > 0 && (
+              <span className="inline-flex items-center rounded-full bg-zinc-100 px-3 py-1 text-xs font-bold text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">
+                {ko ? `기억 유지 ${outcomes.maintained}개` : `Reinforced: ${outcomes.maintained}`}
+              </span>
+            )}
+            {outcomes.needsReviewTomorrow > 0 && (
+              <span className="inline-flex items-center rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                {ko ? `내일 다시 복습 ${outcomes.needsReviewTomorrow}개` : `Review tomorrow: ${outcomes.needsReviewTomorrow}`}
+              </span>
+            )}
+            {outcomes.longestNextIntervalDays > 1 && (
+              <span className="inline-flex items-center rounded-full bg-sky-50 px-3 py-1 text-xs font-bold text-sky-700 dark:bg-sky-950/40 dark:text-sky-300">
+                {ko ? `최장 다음 복습: ${outcomes.longestNextIntervalDays}일 뒤` : `Next interval up to ${outcomes.longestNextIntervalDays}d`}
+              </span>
+            )}
+          </div>
+        )}
       </>}
+      {!unsettled && !rehearsal && !readOnly && <PracticeCompletionFeedback language={language} isLoggedIn={true} />}
       {status}
       {!unsettled && summary && <div className="rounded-xl bg-zinc-100 p-4 dark:bg-zinc-900">
         <p>{ko ? summary.availableTotal > 0 ? `${bundleId ? '이 번들에서 ' : ''}${summary.availableTotal}개를 더 복습할 수 있어요.` : '지금 할 복습을 모두 마쳤어요!' : `${summary.availableTotal} reviews currently due`}</p>

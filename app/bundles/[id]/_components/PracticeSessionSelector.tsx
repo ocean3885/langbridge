@@ -73,7 +73,7 @@ export default function PracticeSessionSelector({
     correct: counts.correct,
     incomplete: counts.incomplete,
   };
-  const initialScope = target === 'word' ? 'all' : scopeCounts.incomplete > 0 ? 'incomplete' : 'all';
+  const initialScope = scopeCounts.incomplete > 0 ? 'incomplete' : 'all';
   const [selectedScope, setSelectedScope] = useState<Exclude<PracticeSessionMode, 'resume'>>(initialScope);
   const [selectedCount, setSelectedCount] = useState<PracticeCountValue>(() => getDefaultCount(counts[initialScope]));
   const availableCount = scopeCounts[selectedScope];

@@ -1,5 +1,6 @@
 import { formatWordMeaning } from '@/lib/word-meaning';
-import { getReviewDueAt, type ReviewDueInteraction } from './review-schedule';
+import { getReviewDueAt, getReviewIntervalDays, type ReviewDueInteraction } from './review-schedule';
+import { nextReviewProficiency } from './review-result';
 import { getWordFillMapCandidates, type PracticeLanguage } from '@/lib/practice/registry';
 import { isScrambleEligibleSentence } from '@/lib/practice/scramble';
 import type { ReviewSentenceItem } from '@/lib/supabase/services/learning-review';
@@ -77,4 +78,62 @@ export function buildSentenceReviewSession(items: ReviewSentenceItem[], language
     eligible.slice(0, REVIEW_MAX_COUNT).forEach(item => selected.add(item.id));
   }
   return { items: items.filter(item => selected.has(item.id)), counts };
+}
+
+export interface ReviewSessionOutcomeSummary {
+  leveledUp: number;
+  maintained: number;
+  needsReviewTomorrow: number;
+  longestNextIntervalDays: number;
+}
+
+export function summarizeReviewSessionOutcomes(
+  items: Array<{
+    id: number;
+    proficiency_level?: number | null;
+    streak_count?: number | null;
+    correct_count?: number | null;
+    incorrect_count?: number | null;
+    metadata?: unknown;
+  }>,
+  attempts: Array<{ targetId: string; mode: string; correct: boolean }>,
+  nowIso = new Date().toISOString(),
+): ReviewSessionOutcomeSummary {
+  const byId = new Map(items.map((item) => [String(item.id), item]));
+  let leveledUp = 0;
+  let maintained = 0;
+  let needsReviewTomorrow = 0;
+  let longestNextIntervalDays = 0;
+
+  for (const attempt of attempts) {
+    const before = byId.get(attempt.targetId);
+    const prevLevel = Number(before?.proficiency_level || 0);
+    const next = nextReviewProficiency(before, attempt.mode, attempt.correct, nowIso);
+
+    if (attempt.correct) {
+      if (next.proficiency_level > prevLevel) {
+        leveledUp++;
+      } else {
+        maintained++;
+      }
+    } else {
+      needsReviewTomorrow++;
+    }
+
+    const nextInterval = getReviewIntervalDays({
+      proficiency_level: next.proficiency_level,
+      last_reviewed_at: next.last_reviewed_at,
+      metadata: next.metadata,
+    });
+    if (Number.isFinite(nextInterval) && nextInterval > longestNextIntervalDays) {
+      longestNextIntervalDays = nextInterval;
+    }
+  }
+
+  return {
+    leveledUp,
+    maintained,
+    needsReviewTomorrow,
+    longestNextIntervalDays,
+  };
 }

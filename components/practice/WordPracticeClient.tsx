@@ -6,6 +6,11 @@ import { ArrowLeft, BookOpen, ChevronRight, Volume2, RotateCcw } from 'lucide-re
 import { CharacterAsset } from '@/components/assets/CharacterAsset';
 import { MultipleChoiceQuestion } from '@/components/practice/MultipleChoiceQuestion';
 import { PracticeCountSelector, type PracticeCountValue } from '@/components/practice/PracticeCountSelector';
+import { PracticeCompletionActions } from '@/components/practice/PracticeCompletionActions';
+import { PracticeCompletionFeedback } from '@/components/practice/PracticeCompletionFeedback';
+import { usePracticeEnterKey } from '@/components/practice/usePracticeEnterKey';
+import type { NextPracticeAction } from '@/app/bundles/[id]/practice-session';
+import type { RecommendedNextBundle } from '@/lib/supabase/services/bundles';
 import { PracticeScorePills } from '@/components/practice/PracticeScorePills';
 import { SpellingScrambleQuestion } from '@/components/practice/SpellingScrambleQuestion';
 import { useSpellingScramble } from '@/components/practice/useSpellingScramble';
@@ -30,6 +35,9 @@ interface WordsReviewClientProps {
     mode: 'word_quiz' | 'word_flashcards';
     isLoggedIn: boolean;
     bundleItemIds: Record<number, string>;
+    nextAction?: NextPracticeAction | null;
+    nextBundle?: RecommendedNextBundle | null;
+    blogPostHref?: string | null;
   };
   optionItems?: ReviewWordItem[];
 }
@@ -188,6 +196,7 @@ export default function WordPracticeClient({ initialItems, wordUsageDetails, ava
   const [isAnswered, setIsAnswered] = useState<boolean>(false);
   const [isRetryAttempt, setIsRetryAttempt] = useState<boolean>(false);
   const [isWordInfoOpen, setIsWordInfoOpen] = useState<boolean>(false);
+  const [missedIds, setMissedIds] = useState<number[]>([]);
   const [score, setScore] = useState<number>(0);
   
   const [multipleChoiceOptions, setMultipleChoiceOptions] = useState<string[]>([]);
@@ -284,6 +293,7 @@ export default function WordPracticeClient({ initialItems, wordUsageDetails, ava
     const shuffled = shuffle(initialItems);
     const count = selectedCount === 'all' ? shuffled.length : Math.min(selectedCount, shuffled.length);
     setActiveItems(shuffled.slice(0, count));
+    setMissedIds([]);
     setCurrentIndex(0);
     setScore(0);
     setIsCorrect(null);
@@ -304,6 +314,8 @@ export default function WordPracticeClient({ initialItems, wordUsageDetails, ava
     setIsAnswered(true);
     if (answerIsCorrect && !isRetryAttempt) {
       setScore((s) => s + 1);
+    } else if (!answerIsCorrect && !isRetryAttempt) {
+      setMissedIds((prev) => (prev.includes(currentItem.id) ? prev : [...prev, currentItem.id]));
     }
 
     if (!isRetryAttempt) {
@@ -326,6 +338,8 @@ export default function WordPracticeClient({ initialItems, wordUsageDetails, ava
     setIsAnswered(true);
     if (answerIsCorrect) {
       setScore((s) => s + 1);
+    } else {
+      setMissedIds((prev) => (prev.includes(currentItem.id) ? prev : [...prev, currentItem.id]));
     }
 
     recordResult(currentItem.id, answerIsCorrect, 'quiz');
@@ -342,6 +356,8 @@ export default function WordPracticeClient({ initialItems, wordUsageDetails, ava
     setIsAnswered(true);
     if (known) {
       setScore((s) => s + 1);
+    } else {
+      setMissedIds((prev) => (prev.includes(currentItem.id) ? prev : [...prev, currentItem.id]));
     }
 
     recordResult(currentItem.id, known, 'flashcards');
@@ -368,8 +384,26 @@ export default function WordPracticeClient({ initialItems, wordUsageDetails, ava
     setCurrentIndex((prev) => prev + 1);
   };
 
+  const retryMissed = () => {
+    const missed = activeItems.filter((item) => missedIds.includes(item.id));
+    if (missed.length === 0) return;
+    setActiveItems(missed);
+    setMissedIds([]);
+    setIsCorrect(null);
+    setIsAnswered(false);
+    setIsRetryAttempt(false);
+    setIsWordInfoOpen(false);
+    setSelectedOption(null);
+    setIsFlipped(false);
+    setCurrentIndex(0);
+    setScore(0);
+    spelling.reset();
+    setStep('practice');
+  };
+
   const restart = () => {
     if (reviewControls) { reviewControls.onFinish(); return; }
+    setMissedIds([]);
     setIsCorrect(null);
     setIsAnswered(false);
     setIsRetryAttempt(false);
@@ -379,6 +413,7 @@ export default function WordPracticeClient({ initialItems, wordUsageDetails, ava
     setCurrentIndex(0);
     spelling.reset();
     if (bundleSession) {
+      setActiveItems(initialItems);
       setScore(0);
       setStep('practice');
     } else {
@@ -400,6 +435,17 @@ export default function WordPracticeClient({ initialItems, wordUsageDetails, ava
     const labels = pos.map((p) => t.posLabels[p.toLowerCase()] || p);
     return `[${labels.join(', ')}]`;
   };
+
+  usePracticeEnterKey({
+    enabled: Boolean(step === 'practice' && currentItem && !isWordInfoOpen && (isAnswered || (currentItemMode === 'spelling' && spelling.hasSelection))),
+    onEnter: () => {
+      if (isAnswered) {
+        goNext();
+      } else if (currentItemMode === 'spelling' && spelling.hasSelection) {
+        checkSpelling();
+      }
+    },
+  });
 
   // Empty state
   if (initialItems.length === 0) {
@@ -425,16 +471,35 @@ export default function WordPracticeClient({ initialItems, wordUsageDetails, ava
           <CharacterAsset name="completebadge" size={200} />
         </div>
         <p className="text-lg font-bold text-zinc-700 dark:text-zinc-300">{t.doneScore(score, activeItems.length)}</p>
-        <div className="flex flex-wrap justify-center gap-3 mt-4">
-          {nextTo && !isLearning && <Link href={nextTo} className="inline-flex items-center gap-2 rounded-lg bg-[#3f8d54] px-6 py-3 text-sm font-bold text-white transition hover:bg-[#347946] dark:bg-emerald-600 dark:hover:bg-emerald-500">{t.continueWithSentences}<ChevronRight className="h-4 w-4" /></Link>}
-          <Link href={returnHref} className="rounded-lg border border-zinc-200 bg-white px-6 py-3 text-sm font-bold text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800">
-            {returnLabel}
-          </Link>
-          <button onClick={restart} className="inline-flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-6 py-3 text-sm font-bold text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800">
-            <RotateCcw className="h-4 w-4" />
-            {bundleSession ? t.retryBtn : isLearning ? t.learningRestartBtn : t.restartBtn}
-          </button>
-        </div>
+        {bundleSession ? (
+          <>
+            <PracticeCompletionFeedback language={language} isLoggedIn={bundleSession.isLoggedIn} />
+            <PracticeCompletionActions
+              language={language}
+              bundleId={bundleSession.bundleId}
+              backHref={returnHref}
+              nextAction={bundleSession.nextAction}
+              nextBundle={bundleSession.nextBundle}
+              blogPostHref={bundleSession.blogPostHref}
+              missedCount={missedIds.length}
+              onRetryMissed={retryMissed}
+              onRetryAll={restart}
+              chooseSetLabel={returnLabel}
+              retryAllLabel={t.retryBtn}
+            />
+          </>
+        ) : (
+          <div className="flex flex-wrap justify-center gap-3 mt-4">
+            {nextTo && !isLearning && <Link href={nextTo} className="inline-flex items-center gap-2 rounded-lg bg-[#3f8d54] px-6 py-3 text-sm font-bold text-white transition hover:bg-[#347946] dark:bg-emerald-600 dark:hover:bg-emerald-500">{t.continueWithSentences}<ChevronRight className="h-4 w-4" /></Link>}
+            <Link href={returnHref} className="rounded-lg border border-zinc-200 bg-white px-6 py-3 text-sm font-bold text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800">
+              {returnLabel}
+            </Link>
+            <button onClick={restart} className="inline-flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-6 py-3 text-sm font-bold text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800">
+              <RotateCcw className="h-4 w-4" />
+              {isLearning ? t.learningRestartBtn : t.restartBtn}
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -687,10 +752,13 @@ export default function WordPracticeClient({ initialItems, wordUsageDetails, ava
           </div>
 
           <div className="flex flex-wrap justify-end gap-2">
-            {currentItemMode === 'spelling' && currentWordDetail && (
+            {(currentItemMode === 'spelling' || currentItemMode === 'quiz') && currentWordDetail && (
               <button
                 type="button"
-                onClick={() => setIsWordInfoOpen(true)}
+                onClick={() => {
+                  audioRef.current?.pause();
+                  setIsWordInfoOpen(true);
+                }}
                 aria-label={t.wordInfo}
                 title={t.wordInfo}
                 className="inline-flex items-center gap-2 rounded-xl border border-zinc-200 bg-white px-6 py-3 text-sm font-bold text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
@@ -721,7 +789,7 @@ export default function WordPracticeClient({ initialItems, wordUsageDetails, ava
         </div>
       )}
 
-      {isAnswered && currentItemMode === 'spelling' && isWordInfoOpen && currentWordDetail && (
+      {isAnswered && (currentItemMode === 'spelling' || currentItemMode === 'quiz') && isWordInfoOpen && currentWordDetail && (
         <WordInfoSheet
           selectedWord={currentWordDetail}
           selectedMapping={null}

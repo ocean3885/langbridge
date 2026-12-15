@@ -1100,14 +1100,19 @@ test('home actions separate listening history from word progress and prioritize 
   assert.equal(fresh.completedWords, 0);
   assert.equal(fresh.knownWords, 1);
   assert.equal(fresh.hasListened, false);
-  const listened = getHomeBundleLearning('b1', state([sentence], [{ bundle_item_id: 's1', metadata: null, play_count: 2 }]), null);
-  assert.equal(listened.action, 'continue-listening');
-  assert.equal(listened.href, '/bundles/b1/learn?item=s1');
-  assert.equal(listened.totalPlays, 2);
+  const sentence2 = { id: 's2', sentence_id: 2, order_index: 1, sentences: { sentence: 'buenos días', translation: '좋은 아침', word_sentence_map: [] } };
+  const partiallyListened = getHomeBundleLearning('b1', state([sentence, sentence2], [{ bundle_item_id: 's1', metadata: null, play_count: 2 }]), null);
+  assert.equal(partiallyListened.action, 'continue-listening');
+  assert.equal(partiallyListened.href, '/bundles/b1/learn?item=s1');
+  assert.equal(partiallyListened.totalPlays, 2);
+  const completedListening = getHomeBundleLearning('b1', state([sentence], [{ bundle_item_id: 's1', metadata: null, play_count: 2 }]), null);
+  assert.equal(completedListening.action, 'quiz');
+  assert.equal(completedListening.href, '/bundles/b1/quiz?mode=incomplete');
+  assert.equal(completedListening.totalPlays, 2);
   const completeSentence = [{ bundle_item_id: 's1', metadata: { practice_modes: { quiz: { correct_count: 1 }, scramble: { correct_count: 1 }, wordfill: { correct_count: 1 } } } }];
   const partial = getHomeBundleLearning('b1', state([sentence], completeSentence), null);
   assert.equal(partial.action, 'words');
-  assert.equal(partial.href, '/bundles/b1/spelling');
+  assert.equal(partial.href, '/bundles/b1/spelling?mode=incomplete');
   assert.equal(partial.sentenceCompleted, true);
   assert.equal(partial.modes[0].mode, 'spelling');
   assert.ok(partial.modes.some(mode => mode.mode === 'quiz' && mode.completed));
@@ -1154,7 +1159,7 @@ test('home cards render matching metrics, correct actions and actual content cou
     assert.ok(!html.includes('Overall progress'));
     assert.ok(!html.includes('width:75%'));
     assert.ok(html.includes('이전에 학습한 단어 1개 포함'));
-    assert.ok(html.includes('href="/bundles/b1/spelling"'));
+    assert.ok(html.includes('href="/bundles/b1/spelling?mode=incomplete"'));
     assert.ok(html.includes(Component === RecentBundleCard ? 'href="/bundles/b1"' : 'href="/bundles/b1?from=learn"'));
     assert.ok(!html.includes('이어서 듣기'));
     if (Component !== RecentBundleCard) assert.ok(html.includes('번들 상세'));
@@ -1268,5 +1273,149 @@ test('interactive sentence tokenizes accents, multi-word phrases, repeated words
   assert.deepEqual(
     unmatchedWords.map((w) => w.word_id).sort((a, b) => a - b),
     [1, 4, 7],
+  );
+});
+
+test('getNextBundlePracticeAction suggests next incomplete practice mode and skips ineligible or completed modes', () => {
+  const { getNextBundlePracticeAction } = load('app/bundles/[id]/practice-session');
+
+  // Unstarted mixed sentence+word bundle: quiz -> scramble -> wordfill -> word_quiz
+  assert.deepEqual(
+    getNextBundlePracticeAction({
+      bundleId: 'b1',
+      currentMode: 'quiz',
+      items: [sentence],
+      interactions: [],
+      language: 'ko',
+    }),
+    { mode: 'scramble', href: '/bundles/b1/scramble', label: '단어 배열' },
+  );
+
+  // When scramble is complete, skip to wordfill
+  assert.deepEqual(
+    getNextBundlePracticeAction({
+      bundleId: 'b1',
+      currentMode: 'quiz',
+      items: [sentence],
+      interactions: [{ bundle_item_id: 's1', metadata: metadata('scramble', 1, true) }],
+      language: 'ko',
+    }),
+    { mode: 'wordfill', href: '/bundles/b1/wordfill', label: '빈칸 채우기' },
+  );
+
+  // When all sentence star modes are complete, suggest word_quiz if words remain
+  assert.deepEqual(
+    getNextBundlePracticeAction({
+      bundleId: 'b1',
+      currentMode: 'wordfill',
+      items: [sentence],
+      interactions: [
+        {
+          bundle_item_id: 's1',
+          metadata: { practice_modes: { quiz: { correct_count: 1 }, scramble: { correct_count: 1 }, wordfill: { correct_count: 1 } } },
+        },
+      ],
+      language: 'ko',
+      completion: {
+        stars: {
+          modes: [
+            { mode: 'quiz', earned: 1, max: 1 },
+            { mode: 'scramble', earned: 1, max: 1 },
+            { mode: 'wordfill', earned: 1, max: 1 },
+          ],
+        },
+        wordProgress: { total: 2, completed: 0 },
+        wordCompleted: false,
+      },
+    }),
+    { mode: 'word_quiz', href: '/bundles/b1/word-quiz', label: '단어 퀴즈' },
+  );
+
+  // One-word sentence is ineligible for scramble, and bundle without words skips word modes and returns null when done
+  const oneWord = { id: 's2', sentences: { sentence: 'Hola', translation: '안녕', word_sentence_map: [] } };
+  assert.equal(
+    getNextBundlePracticeAction({
+      bundleId: 'b1',
+      currentMode: 'quiz',
+      items: [oneWord],
+      interactions: [{ bundle_item_id: 's2', metadata: metadata('quiz', 1, true) }],
+      language: 'en',
+    }),
+    null,
+  );
+
+  // Word quiz suggests spelling when words are incomplete, and spelling falls back to quiz when sentences are incomplete
+  assert.deepEqual(
+    getNextBundlePracticeAction({
+      bundleId: 'b1',
+      currentMode: 'word_quiz',
+      items: [sentence],
+      interactions: [],
+      language: 'en',
+    }),
+    { mode: 'spelling', href: '/bundles/b1/spelling', label: 'Spelling' },
+  );
+
+  assert.deepEqual(
+    getNextBundlePracticeAction({
+      bundleId: 'b1',
+      currentMode: 'spelling',
+      items: [sentence],
+      interactions: [],
+      language: 'ko',
+      completion: {
+        stars: { modes: [{ mode: 'quiz', earned: 0, max: 1 }] },
+        wordProgress: { total: 2, completed: 2 },
+        wordCompleted: true,
+      },
+    }),
+    { mode: 'quiz', href: '/bundles/b1/quiz', label: '문장 퀴즈' },
+  );
+});
+
+test('buildDirectPracticeHref and directStart build direct-start URLs with incomplete/all and count limit', () => {
+  const { buildDirectPracticeHref } = load('lib/practice/direct-href');
+  const { getNextBundlePracticeAction } = load('app/bundles/[id]/practice-session');
+
+  assert.equal(buildDirectPracticeHref('b1', 'quiz', { remainingCount: 6, totalCount: 15, isLoggedIn: true }), '/bundles/b1/quiz?mode=incomplete');
+  assert.equal(buildDirectPracticeHref('b1', 'quiz', { remainingCount: 14, totalCount: 20, isLoggedIn: true }), '/bundles/b1/quiz?mode=incomplete&count=10');
+  assert.equal(buildDirectPracticeHref('b1', 'spelling', { remainingCount: 0, totalCount: 12, isLoggedIn: true }), '/bundles/b1/spelling?mode=all&count=10');
+  assert.equal(buildDirectPracticeHref('b1', 'scramble', { remainingCount: 5, totalCount: 5, isLoggedIn: false }), '/bundles/b1/scramble?mode=all');
+
+  assert.deepEqual(
+    getNextBundlePracticeAction({
+      bundleId: 'b1',
+      currentMode: 'quiz',
+      items: [sentence],
+      interactions: [],
+      language: 'ko',
+      directStart: true,
+      isLoggedIn: true,
+    }),
+    { mode: 'scramble', href: '/bundles/b1/scramble?mode=incomplete', label: '단어 배열' },
+  );
+});
+
+test('summarizeReviewSessionOutcomes summarizes level-ups, maintenance, tomorrow retries, and max interval', () => {
+  const { summarizeReviewSessionOutcomes } = load('lib/learning/review-session');
+  const items = [
+    { id: 1, proficiency_level: 1, streak_count: 2, correct_count: 2, incorrect_count: 0, metadata: {} },
+    { id: 2, proficiency_level: 2, streak_count: 3, correct_count: 4, incorrect_count: 0, metadata: {} },
+    { id: 3, proficiency_level: 2, streak_count: 3, correct_count: 4, incorrect_count: 0, metadata: {} },
+  ];
+  const attempts = [
+    { targetId: '1', mode: 'word_quiz', correct: true },  // streak 2->3 => level 1->2 (leveledUp, 7d)
+    { targetId: '2', mode: 'word_quiz', correct: true },  // streak 3->4 => level 2->2 (maintained, 7d)
+    { targetId: '3', mode: 'word_quiz', correct: false }, // incorrect => needsReviewTomorrow (1d)
+  ];
+
+  assert.deepEqual(
+    summarizeReviewSessionOutcomes(items, attempts, '2026-12-15T00:00:00Z'),
+    {
+      leveledUp: 1,
+      maintained: 1,
+      needsReviewTomorrow: 1,
+      longestNextIntervalDays: 7,
+    },
   );
 });

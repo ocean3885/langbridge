@@ -5,6 +5,8 @@ import { getBundleProgressSummary, recordBundleStudyAccess } from '@/lib/supabas
 import { getBundle, listBundleItems } from '@/lib/supabase/services/bundles';
 import { listWordsForSentences, listWordUsageDetails } from '@/lib/supabase/services/word-sentence-map';
 import { getLinkedBlogPostSummary } from '@/lib/supabase/services/blog';
+import { buildDirectPracticeHref } from '@/lib/practice/direct-href';
+import { getNextBundlePracticeAction } from '../practice-session';
 import BundlePlayerClient from '../BundlePlayerClient';
 
 interface BundleLearnPageProps {
@@ -58,6 +60,29 @@ export default async function BundleLearnPage({ params, searchParams }: BundleLe
     await recordBundleStudyAccess(user.id, bundle.id, initialItemId);
   }
 
+  const nextPracticeAction =
+    getNextBundlePracticeAction({
+      bundleId: bundle.id,
+      currentMode: 'flashcards',
+      items,
+      interactions: progress.itemInteractions,
+      language: lang,
+      completion: progress.completion,
+      directStart: true,
+      isLoggedIn: Boolean(user),
+    }) ||
+    (items.length > 0
+      ? {
+          mode: 'quiz' as const,
+          href: buildDirectPracticeHref(bundle.id, 'quiz', {
+            remainingCount: 0,
+            totalCount: items.length,
+            isLoggedIn: Boolean(user),
+          }),
+          label: lang === 'ko' ? '문장 퀴즈 복습' : 'Review Quiz',
+        }
+      : null);
+
   return (
     <div className="min-h-[calc(100vh-5rem)] bg-[#f7f5f0] px-0 py-0 dark:bg-zinc-950 sm:px-3 sm:py-4 md:px-6 md:py-8">
       <BundlePlayerClient
@@ -70,6 +95,7 @@ export default async function BundleLearnPage({ params, searchParams }: BundleLe
         itemInteractions={progress.itemInteractions}
         progress={progress}
         linkedBlogPost={linkedBlogPost}
+        nextPracticeAction={nextPracticeAction}
       />
     </div>
   );

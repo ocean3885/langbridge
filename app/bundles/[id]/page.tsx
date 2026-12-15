@@ -1,4 +1,4 @@
-import { getBundle, getBundleStudyWordIds, listBundleItems } from '@/lib/supabase/services/bundles';
+import { getBundle, getBundleStudyWordIds, getNextRecommendedBundle, listBundleItems } from '@/lib/supabase/services/bundles';
 import { getBundleProgressSummary } from '@/lib/supabase/services/bundle-progress';
 import { listUserWordInteractions } from '@/lib/supabase/services/user-interactions';
 import { getBundleReviewSummary } from '@/lib/supabase/services/learning-review';
@@ -72,6 +72,9 @@ export default async function BundleDetailsPage({ params, searchParams }: Bundle
   ]);
 
   const wordProgress = progress.completion?.wordProgress || calculateBundleWordProgress(wordTargets, userWordInteractions);
+  const nextRecommendedBundle = progress.completion?.isCompleted
+    ? await getNextRecommendedBundle(bundle, user?.id)
+    : null;
 
   return (
     <BundleDetailHubClient
@@ -85,6 +88,7 @@ export default async function BundleDetailsPage({ params, searchParams }: Bundle
       wordProgress={wordProgress}
       reviewSummary={reviewSummary}
       linkedBlogPost={linkedBlogPost}
+      nextRecommendedBundle={nextRecommendedBundle}
     />
   );
 }

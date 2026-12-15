@@ -5,6 +5,11 @@ import Link from 'next/link';
 import { ArrowLeft, Check, ChevronRight, Volume2, X } from 'lucide-react';
 import { CharacterAsset } from '@/components/assets/CharacterAsset';
 import { MultipleChoiceQuestion } from '@/components/practice/MultipleChoiceQuestion';
+import { PracticeCompletionActions } from '@/components/practice/PracticeCompletionActions';
+import { PracticeCompletionFeedback } from '@/components/practice/PracticeCompletionFeedback';
+import { usePracticeEnterKey } from '@/components/practice/usePracticeEnterKey';
+import type { NextPracticeAction } from '@/app/bundles/[id]/practice-session';
+import type { RecommendedNextBundle } from '@/lib/supabase/services/bundles';
 import {
   InteractiveSentenceExtras,
   InteractiveSentenceText,
@@ -19,6 +24,7 @@ export interface QuizItem {
   translation: string;
   audioUrl: string | null;
   mappedWords?: SentenceMappedWord[];
+  hasStar?: boolean;
 }
 
 export interface BundleQuizClientProps {
@@ -35,6 +41,9 @@ export interface BundleQuizClientProps {
   onRecordCurrentItem?: (itemId: string) => void;
   onFinish?: (score: number, total: number) => void;
   headerEyebrow?: string;
+  nextAction?: NextPracticeAction | null;
+  nextBundle?: RecommendedNextBundle | null;
+  blogPostHref?: string | null;
 }
 
 const copy = {
@@ -84,9 +93,15 @@ export default function BundleQuizClient({
   onRecordCurrentItem,
   onFinish,
   headerEyebrow,
+  nextAction = null,
+  nextBundle = null,
+  blogPostHref = null,
 }: BundleQuizClientProps) {
   const t = copy[language];
-  const initialIndex = initialItemId ? Math.max(0, items.findIndex((item) => item.id === initialItemId)) : 0;
+  const [sessionItems, setSessionItems] = useState(items);
+  const [missedIds, setMissedIds] = useState<string[]>([]);
+  const [newlyStarredIds, setNewlyStarredIds] = useState<string[]>([]);
+  const initialIndex = initialItemId ? Math.max(0, sessionItems.findIndex((item) => item.id === initialItemId)) : 0;
   const [index, setIndex] = useState(initialIndex);
   const [selected, setSelected] = useState<string | null>(null);
   const [score, setScore] = useState(0);
@@ -94,7 +109,7 @@ export default function BundleQuizClient({
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const wordSheet = useWordDetailSheet();
-  const current = items[index];
+  const current = sessionItems[index];
 
   const options = useMemo(() => {
     if (!current) return [];
@@ -110,7 +125,7 @@ export default function BundleQuizClient({
     return shuffle([current.translation, ...distractors]).slice(0, 4);
   }, [current, optionItems]);
 
-  const progress = items.length > 0 ? Math.round(((index + 1) / items.length) * 100) : 0;
+  const progress = sessionItems.length > 0 ? Math.round(((index + 1) / sessionItems.length) * 100) : 0;
   const isCorrect = selected === current?.translation;
 
   useEffect(() => {
@@ -169,7 +184,12 @@ export default function BundleQuizClient({
     const newScore = answerIsCorrect ? score + 1 : score;
     if (answerIsCorrect) {
       setScore(newScore);
+      if (isLoggedIn && !current.hasStar) {
+        setNewlyStarredIds((prev) => (prev.includes(current.id) ? prev : [...prev, current.id]));
+      }
       playCurrentAudio();
+    } else {
+      setMissedIds((prev) => (prev.includes(current.id) ? prev : [...prev, current.id]));
     }
     if (isLoggedIn) {
       if (onRecordResult) {
@@ -187,17 +207,31 @@ export default function BundleQuizClient({
 
   const goNext = () => {
     wordSheet.closeSheet();
-    if (index + 1 >= items.length) {
+    if (index + 1 >= sessionItems.length) {
       setFinished(true);
-      if (onFinish) onFinish(score, items.length);
+      if (onFinish) onFinish(score, sessionItems.length);
       return;
     }
     setIndex((value) => value + 1);
     setSelected(null);
   };
 
+  const retryMissed = () => {
+    const missed = sessionItems.filter((item) => missedIds.includes(item.id));
+    if (missed.length === 0) return;
+    wordSheet.closeSheet();
+    setSessionItems(missed);
+    setMissedIds([]);
+    setIndex(0);
+    setSelected(null);
+    setScore(0);
+    setFinished(false);
+  };
+
   const retry = () => {
     wordSheet.closeSheet();
+    setSessionItems(items);
+    setMissedIds([]);
     setIndex(0);
     setSelected(null);
     setScore(0);
@@ -206,37 +240,40 @@ export default function BundleQuizClient({
 
   const backLink = backHref || (bundleId ? `/bundles/${bundleId}/quiz` : '/bundles');
 
+  usePracticeEnterKey({
+    enabled: Boolean(current && !finished && selected && !wordSheet.selectedMapping),
+    onEnter: goNext,
+  });
+
   if (!current) {
     return <Empty bundleId={bundleId} backHref={backLink} title={title} text={t.empty} back={t.back} />;
   }
 
   if (finished) {
     return (
-      <div className="mx-auto flex min-h-[60vh] max-w-xl flex-col items-center justify-center gap-5 text-center">
+      <div className="mx-auto flex min-h-[60vh] max-w-xl flex-col items-center justify-center gap-5 px-4 text-center">
         <p className="text-xs font-bold uppercase text-[#2f7d4a] dark:text-emerald-400">{headerEyebrow || t.mode}</p>
         <h1 className="text-3xl font-black text-zinc-950 dark:text-zinc-50">{t.done}</h1>
-        <p className="text-lg font-black text-zinc-700 dark:text-zinc-300">{t.score(score, items.length)}</p>
-        <div className="flex gap-2">
-          {onBack ? (
-            <button
-              type="button"
-              onClick={onBack}
-              className="rounded-lg border border-zinc-200 px-4 py-3 text-sm font-bold text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              {t.chooseSet}
-            </button>
-          ) : (
-            <Link
-              href={backLink}
-              className="rounded-lg border border-zinc-200 px-4 py-3 text-sm font-bold text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              {t.chooseSet}
-            </Link>
-          )}
-          <button onClick={retry} className="rounded-lg bg-[#3f8d54] px-4 py-3 text-sm font-black text-white transition hover:bg-[#347946] dark:bg-emerald-600 dark:hover:bg-emerald-500">
-            {t.retry}
-          </button>
-        </div>
+        <p className="text-lg font-black text-zinc-700 dark:text-zinc-300">{t.score(score, sessionItems.length)}</p>
+        <PracticeCompletionFeedback
+          language={language}
+          isLoggedIn={isLoggedIn}
+          earnedNewStars={newlyStarredIds.length}
+        />
+        <PracticeCompletionActions
+          language={language}
+          bundleId={bundleId}
+          backHref={backLink}
+          onBack={onBack}
+          nextAction={nextAction}
+          nextBundle={nextBundle}
+          blogPostHref={blogPostHref}
+          missedCount={missedIds.length}
+          onRetryMissed={retryMissed}
+          onRetryAll={retry}
+          chooseSetLabel={t.chooseSet}
+          retryAllLabel={t.retry}
+        />
       </div>
     );
   }
@@ -271,7 +308,7 @@ export default function BundleQuizClient({
       </div>
 
       <MultipleChoiceQuestion
-        eyebrow={`${index + 1} / ${items.length}`}
+        eyebrow={`${index + 1} / ${sessionItems.length}`}
         prompt={t.prompt}
         question={
           <div className="flex items-start justify-between gap-3">
@@ -332,7 +369,8 @@ export default function BundleQuizClient({
         disabled={!selected}
         className="ml-auto inline-flex items-center gap-2 rounded-lg bg-[#3f8d54] px-5 py-3 text-sm font-black text-white transition hover:bg-[#347946] disabled:opacity-40 dark:bg-emerald-600 dark:hover:bg-emerald-500"
       >
-        {index + 1 >= items.length ? t.finish : t.next}
+        <span>{index + 1 >= sessionItems.length ? t.finish : t.next}</span>
+        {selected && <span className="hidden rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-bold md:inline">Enter ↵</span>}
         <ChevronRight className="h-4 w-4" />
       </button>
 

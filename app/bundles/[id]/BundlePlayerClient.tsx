@@ -23,7 +23,9 @@ import {
   Pause,
   Play,
   Repeat,
+  RotateCcw,
   Star,
+  X,
 } from 'lucide-react';
 import { getPublicUrl } from '@/lib/utils';
 import { PRACTICE_MODES, PRACTICE_REGISTRY, isBundlePracticeMode } from '@/lib/practice/registry';
@@ -41,6 +43,7 @@ import { getBundleLevelDisplay } from '@/lib/bundle-level';
 import { estimateBundleMinutes } from '../bundle-utils';
 import BundleAchievementSummary from './_components/BundleAchievementSummary';
 import type { BundleProgressSummary } from '@/lib/supabase/services/bundle-progress';
+import type { NextPracticeAction } from './practice-session';
 
 interface BundlePlayerClientProps {
   bundle: any;
@@ -52,6 +55,7 @@ interface BundlePlayerClientProps {
   itemInteractions?: any[];
   progress: BundleProgressSummary;
   linkedBlogPost?: LinkedBlogPostSummary | null;
+  nextPracticeAction?: NextPracticeAction | null;
 }
 
 type Keyword = {
@@ -115,6 +119,10 @@ const translations = {
     grammarGuideTitle: '문장·문법 상세 해설',
     grammarGuideSub: '이 번들의 문장 구조와 표현 뉘앙스를 블로그 해설로 자세히 살펴보세요.',
     grammarGuideOpen: '해설 보기',
+    listeningDoneTitle: '모든 문장을 들었어요!',
+    listeningDoneDesc: '이제 퀴즈로 방금 들은 표현을 얼마나 기억하는지 바로 확인해보세요.',
+    listenFromStart: '처음부터 다시 듣기',
+    dismiss: '닫기',
   },
   en: {
     backToBundle: 'Back',
@@ -148,6 +156,10 @@ const translations = {
     grammarGuideTitle: 'Grammar & Sentence Guide',
     grammarGuideSub: 'Read detailed grammar notes and expression nuances for this bundle.',
     grammarGuideOpen: 'Read Guide',
+    listeningDoneTitle: 'You listened to all sentences!',
+    listeningDoneDesc: 'Check how well you remember them with a quick practice session.',
+    listenFromStart: 'Listen from start',
+    dismiss: 'Dismiss',
   },
 };
 
@@ -161,6 +173,7 @@ export default function BundlePlayerClient({
   itemInteractions = [],
   progress,
   linkedBlogPost = null,
+  nextPracticeAction = null,
 }: BundlePlayerClientProps) {
   const initialIndex = initialItemId ? Math.max(0, items.findIndex((item) => item.id === initialItemId)) : 0;
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
@@ -171,6 +184,7 @@ export default function BundlePlayerClient({
   const [showTranslation, setShowTranslation] = useState(true);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [screenFeedback, setScreenFeedback] = useState<'play' | 'pause' | null>(null);
+  const [hasFinishedListening, setHasFinishedListening] = useState(false);
   const feedbackTimeoutRef = useRef<number | null>(null);
   const [playCounts, setPlayCounts] = useState<Record<string, number>>(() => {
     const map: Record<string, number> = {};
@@ -221,6 +235,7 @@ export default function BundlePlayerClient({
       updateIsPlaying(false);
       return;
     }
+    setHasFinishedListening(false);
     audioRef.current.playbackRate = playbackRate;
     updateIsPlaying(true);
     audioRef.current.play().catch((err) => {
@@ -300,6 +315,7 @@ export default function BundlePlayerClient({
 
   const goToItem = (index: number, autoplay = true) => {
     const nextIndex = Math.max(0, Math.min(items.length - 1, index));
+    setHasFinishedListening(false);
 
     if (nextIndex === currentIndex) {
       if (autoplay) playAudio();
@@ -334,6 +350,7 @@ export default function BundlePlayerClient({
     }
 
     updateIsPlaying(false);
+    setHasFinishedListening(true);
   };
 
   if (!items || items.length === 0) {
@@ -538,6 +555,46 @@ export default function BundlePlayerClient({
         </section>
 
         <section className="space-y-5 p-4 sm:p-5 md:p-7">
+          {hasFinishedListening && nextPracticeAction && (
+            <div
+              role="status"
+              className="relative rounded-2xl border border-emerald-200 bg-gradient-to-br from-[#eef8f0] to-white p-4 shadow-sm dark:border-emerald-900/70 dark:from-emerald-950/50 dark:to-zinc-900 sm:p-5"
+            >
+              <button
+                type="button"
+                onClick={() => setHasFinishedListening(false)}
+                aria-label={t.dismiss}
+                title={t.dismiss}
+                className="absolute right-3 top-3 flex h-8 w-8 items-center justify-center rounded-full text-zinc-400 transition hover:bg-emerald-100/70 hover:text-zinc-700 dark:hover:bg-emerald-900/40 dark:hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+              <p className="pr-8 text-base font-black text-zinc-950 dark:text-zinc-50 sm:text-lg">
+                {t.listeningDoneTitle}
+              </p>
+              <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-300">
+                {t.listeningDoneDesc}
+              </p>
+              <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                <Link
+                  href={nextPracticeAction.href}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#2f8f53] px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-[#287b48] dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                >
+                  <span>{nextPracticeAction.label}</span>
+                  <ChevronRight className="h-4 w-4" />
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => goToItem(0, true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 text-sm font-semibold text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>{t.listenFromStart}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="rounded-xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-950 dark:shadow-black/20">
             <div className="flex w-full items-center px-4 py-4">
               <span className="inline-flex items-center gap-3 text-base font-bold text-zinc-950 dark:text-zinc-50">

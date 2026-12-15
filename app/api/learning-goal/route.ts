@@ -7,6 +7,26 @@ import {
   updateDailyGoalCount,
 } from '@/lib/supabase/services/learning-goal-preferences';
 
+export async function GET(request: NextRequest) {
+  try {
+    const user = await getAppUserFromRequest(request);
+
+    if (!user) {
+      return NextResponse.json({ error: '로그인이 필요합니다.' }, { status: 401 });
+    }
+
+    const summary = await getTodayLearningGoalSummary(user.id);
+    return NextResponse.json(summary, {
+      headers: {
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (error: any) {
+    console.error('API 오류 (learning goal fetch):', error);
+    return NextResponse.json({ error: error.message || '서버 오류가 발생했습니다.' }, { status: 500 });
+  }
+}
+
 export async function PATCH(request: NextRequest) {
   try {
     const user = await getAppUserFromRequest(request);

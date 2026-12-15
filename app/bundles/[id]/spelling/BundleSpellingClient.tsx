@@ -4,6 +4,11 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, BookOpen, Check, ChevronRight, RotateCcw, Volume2, X } from 'lucide-react';
 import { CharacterAsset } from '@/components/assets/CharacterAsset';
+import { PracticeCompletionActions } from '@/components/practice/PracticeCompletionActions';
+import { PracticeCompletionFeedback } from '@/components/practice/PracticeCompletionFeedback';
+import { usePracticeEnterKey } from '@/components/practice/usePracticeEnterKey';
+import type { NextPracticeAction } from '@/app/bundles/[id]/practice-session';
+import type { RecommendedNextBundle } from '@/lib/supabase/services/bundles';
 import { PracticeScorePills } from '@/components/practice/PracticeScorePills';
 import { SpellingScrambleQuestion } from '@/components/practice/SpellingScrambleQuestion';
 import { useSpellingScramble } from '@/components/practice/useSpellingScramble';
@@ -28,6 +33,9 @@ interface BundleSpellingClientProps {
   language: 'ko' | 'en';
   initialItemId?: string | null;
   isLoggedIn: boolean;
+  nextAction?: NextPracticeAction | null;
+  nextBundle?: RecommendedNextBundle | null;
+  blogPostHref?: string | null;
 }
 
 const copy = {
@@ -85,9 +93,11 @@ const copy = {
   },
 };
 
-export default function BundleSpellingClient({ bundleId, title, items, wordUsageDetails, language, initialItemId = null, isLoggedIn }: BundleSpellingClientProps) {
+export default function BundleSpellingClient({ bundleId, title, items, wordUsageDetails, language, initialItemId = null, isLoggedIn, nextAction = null, nextBundle = null, blogPostHref = null }: BundleSpellingClientProps) {
   const t = copy[language];
-  const initialIndex = initialItemId ? Math.max(0, items.findIndex((item) => String(item.wordId) === initialItemId)) : 0;
+  const [sessionItems, setSessionItems] = useState(items);
+  const [missedIds, setMissedIds] = useState<string[]>([]);
+  const initialIndex = initialItemId ? Math.max(0, sessionItems.findIndex((item) => String(item.wordId) === initialItemId)) : 0;
   const [index, setIndex] = useState(initialIndex);
   const [isAnswered, setIsAnswered] = useState(false);
   const [isCorrect, setIsCorrect] = useState<boolean | null>(null);
@@ -97,10 +107,10 @@ export default function BundleSpellingClient({ bundleId, title, items, wordUsage
   const [finished, setFinished] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  const current = items[index];
+  const current = sessionItems[index];
   const spelling = useSpellingScramble(current?.word || '');
   const currentWordDetail = current ? wordUsageDetails.find((detail) => detail.word_id === current.wordId) : null;
-  const progress = items.length > 0 ? Math.round(((index + 1) / items.length) * 100) : 0;
+  const progress = sessionItems.length > 0 ? Math.round(((index + 1) / sessionItems.length) * 100) : 0;
   const answeredCount = index + (isAnswered ? 1 : 0);
   const incorrectCount = Math.max(0, answeredCount - score);
 
@@ -134,6 +144,8 @@ export default function BundleSpellingClient({ bundleId, title, items, wordUsage
     setIsAnswered(true);
     if (answerIsCorrect && !isRetryAttempt) {
       setScore((value) => value + 1);
+    } else if (!answerIsCorrect && !isRetryAttempt) {
+      setMissedIds((prev) => (prev.includes(current.id) ? prev : [...prev, current.id]));
     }
     setTimeout(playAudio, 200);
 
@@ -151,14 +163,18 @@ export default function BundleSpellingClient({ bundleId, title, items, wordUsage
   };
 
   const goNext = () => {
-    if (index + 1 >= items.length) {
+    if (index + 1 >= sessionItems.length) {
       setFinished(true);
       return;
     }
     setIndex((value) => value + 1);
   };
 
-  const retry = () => {
+  const retryMissed = () => {
+    const missed = sessionItems.filter((item) => missedIds.includes(item.id));
+    if (missed.length === 0) return;
+    setSessionItems(missed);
+    setMissedIds([]);
     setIndex(0);
     setScore(0);
     setFinished(false);
@@ -167,26 +183,53 @@ export default function BundleSpellingClient({ bundleId, title, items, wordUsage
     spelling.reset();
   };
 
+  const retry = () => {
+    setSessionItems(items);
+    setMissedIds([]);
+    setIndex(0);
+    setScore(0);
+    setFinished(false);
+    setIsRetryAttempt(false);
+    setIsWordInfoOpen(false);
+    spelling.reset();
+  };
+
+  usePracticeEnterKey({
+    enabled: Boolean(current && !finished && !isWordInfoOpen && (isAnswered || spelling.hasSelection)),
+    onEnter: () => {
+      if (isAnswered) {
+        goNext();
+      } else {
+        checkAnswer();
+      }
+    },
+  });
+
   if (!current) {
     return <Empty bundleId={bundleId} title={title} text={t.empty} back={t.back} />;
   }
 
   if (finished) {
     return (
-      <div className="mx-auto flex min-h-[60vh] max-w-xl flex-col items-center justify-center gap-5 text-center">
+      <div className="mx-auto flex min-h-[60vh] max-w-xl flex-col items-center justify-center gap-5 px-4 text-center">
         <CharacterAsset name="completebadge" size={160} />
         <p className="text-xs font-bold uppercase text-[#2f7d4a] dark:text-emerald-400">{t.mode}</p>
         <h1 className="text-3xl font-black text-zinc-950 dark:text-zinc-50">{t.done}</h1>
-        <p className="text-lg font-black text-zinc-700 dark:text-zinc-300">{t.score(score, items.length)}</p>
-        <div className="flex gap-2">
-          <Link href={`/bundles/${bundleId}/spelling`} className="rounded-lg border border-zinc-200 px-4 py-3 text-sm font-bold text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800">
-            {t.chooseSet}
-          </Link>
-          <button onClick={retry} className="inline-flex items-center gap-2 rounded-lg bg-[#3f8d54] px-4 py-3 text-sm font-black text-white transition hover:bg-[#347946] dark:bg-emerald-600 dark:hover:bg-emerald-500">
-            <RotateCcw className="h-4 w-4" />
-            {t.retry}
-          </button>
-        </div>
+        <p className="text-lg font-black text-zinc-700 dark:text-zinc-300">{t.score(score, sessionItems.length)}</p>
+        <PracticeCompletionFeedback language={language} isLoggedIn={isLoggedIn} />
+        <PracticeCompletionActions
+          language={language}
+          bundleId={bundleId}
+          backHref={`/bundles/${bundleId}/spelling`}
+          nextAction={nextAction}
+          nextBundle={nextBundle}
+          blogPostHref={blogPostHref}
+          missedCount={missedIds.length}
+          onRetryMissed={retryMissed}
+          onRetryAll={retry}
+          chooseSetLabel={t.chooseSet}
+          retryAllLabel={t.retry}
+        />
       </div>
     );
   }
@@ -209,7 +252,7 @@ export default function BundleSpellingClient({ bundleId, title, items, wordUsage
       </div>
 
       <SpellingScrambleQuestion
-        eyebrow={`${index + 1} / ${items.length}`}
+        eyebrow={`${index + 1} / ${sessionItems.length}`}
         prompt={t.prompt}
         answerPattern={current.word}
         question={<h2 className="text-3xl font-black leading-relaxed text-zinc-950 dark:text-zinc-50">{current.meaning}</h2>}
@@ -270,7 +313,10 @@ export default function BundleSpellingClient({ bundleId, title, items, wordUsage
           disabled={!isAnswered && !spelling.hasSelection}
           className="inline-flex items-center gap-2 rounded-lg bg-[#3f8d54] px-5 py-3 text-sm font-black text-white transition hover:bg-[#347946] disabled:opacity-40 dark:bg-emerald-600 dark:hover:bg-emerald-500"
         >
-          {isAnswered ? (index + 1 >= items.length ? t.finish : t.next) : t.check}
+          <span>{isAnswered ? (index + 1 >= sessionItems.length ? t.finish : t.next) : t.check}</span>
+          {(isAnswered || spelling.hasSelection) && (
+            <span className="hidden rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-bold md:inline">Enter ↵</span>
+          )}
           <ChevronRight className="h-4 w-4" />
         </button>
       </div>
