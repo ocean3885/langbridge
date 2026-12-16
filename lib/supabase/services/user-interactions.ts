@@ -79,21 +79,30 @@ export async function listUserSentenceInteractions(userId: string, sentenceIds: 
 }
 
 export async function listUserWordInteractions(userId: string, wordIds: number[]) {
-  if (wordIds.length === 0) return [];
+  const uniqueIds = [...new Set(wordIds.filter((id) => Number.isFinite(id) && id > 0))];
+  if (uniqueIds.length === 0) return [];
 
   const supabase = createAdminClient();
-  const { data, error } = await supabase
-    .from('user_word_interactions')
-    .select('*')
-    .eq('user_id', userId)
-    .in('word_id', wordIds);
+  const rows: UserWordInteraction[] = [];
+  for (let offset = 0; offset < uniqueIds.length; offset += 200) {
+    const slice = uniqueIds.slice(offset, offset + 200);
+    const { data, error } = await supabase
+      .from('user_word_interactions')
+      .select('*')
+      .eq('user_id', userId)
+      .in('word_id', slice);
 
-  if (error) {
-    console.error('Error listing user word interactions:', error);
-    return [];
+    if (error) {
+      console.error('Error listing user word interactions:', error);
+      return rows;
+    }
+
+    if (data) {
+      rows.push(...(data as UserWordInteraction[]));
+    }
   }
 
-  return data as UserWordInteraction[];
+  return rows;
 }
 
 /**

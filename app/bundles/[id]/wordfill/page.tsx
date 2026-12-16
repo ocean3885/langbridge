@@ -1,4 +1,5 @@
 import { getEligiblePracticeItems, getWordFillMapCandidates, type PracticeBundleItem } from '@/lib/practice/registry';
+import { selectWordFillMap } from '@/lib/practice/wordfill-target';
 import { extractSentenceMappedWords } from '@/lib/practice/interactive-sentence';
 import { notFound, redirect } from 'next/navigation';
 import { getAppUserFromServer, getDisplayLanguage } from '@/lib/auth/app-user';
@@ -8,6 +9,7 @@ import { getBundle, getNextRecommendedBundle, listBundleItemsWithDistractors } f
 import { getLinkedBlogPostSummary } from '@/lib/supabase/services/blog';
 import { hasEarnedPracticeStar } from '@/lib/practice/progress';
 import { listWordUsageDetails } from '@/lib/supabase/services/word-sentence-map';
+import { listUserWordInteractions } from '@/lib/supabase/services/user-interactions';
 import { getBundleTitle } from '../../bundle-utils';
 import { formatWordMeaning } from '@/lib/word-meaning';
 import PracticeSessionSelector from '../_components/PracticeSessionSelector';
@@ -38,13 +40,29 @@ export default async function BundleWordFillPage({ params, searchParams }: Bundl
     redirect(access.reason === 'login_required' ? `/auth/login?redirectTo=${encodeURIComponent(redirectTo)}` : `/pricing?redirectTo=${encodeURIComponent(redirectTo)}`);
   }
 
-  // 문장별로 word_sentence_map을 통해 연결된 단어 정보가 있는 아이템만 추출
-  const wordFillItems = getEligiblePracticeItems(items as unknown as PracticeBundleItem[], 'wordfill', language)
+  const eligibleItems = getEligiblePracticeItems(items as unknown as PracticeBundleItem[], 'wordfill', language);
+  const candidateWordIds = [
+    ...new Set(
+      eligibleItems.flatMap((item: any) =>
+        getWordFillMapCandidates(item.sentences.sentence, item.sentences.word_sentence_map || [])
+          .map((map: any) => Number(map.word_id ?? map.words?.id ?? 0))
+          .filter((wordId: number) => Number.isFinite(wordId) && wordId > 0)
+      )
+    ),
+  ];
+
+  const [progress, wordInteractions] = await Promise.all([
+    getBundleProgressSummary(user?.id, bundle.id, items.length),
+    user && candidateWordIds.length > 0 ? listUserWordInteractions(user.id, candidateWordIds) : Promise.resolve([]),
+  ]);
+  const proficiencyByWordId = new Map(wordInteractions.map((row) => [Number(row.word_id), row]));
+
+  // 문장별로 word_sentence_map을 통해 연결된 단어 중 숙련도가 낮은 단어를 우선 선택
+  const wordFillItems = eligibleItems
     .map((item: any) => {
       const sentence = item.sentences;
       const maps = sentence.word_sentence_map || [];
-      // 세션이 시작될 때 문장에 연결된 단어 중 하나를 랜덤으로 선택
-      const map = pickRandomMap(getWordFillMapCandidates(sentence.sentence, maps));
+      const map = selectWordFillMap(getWordFillMapCandidates(sentence.sentence, maps), proficiencyByWordId);
       const targetWord = map.words.word;
       const targetMeaning = formatWordMeaning(language === 'en' ? map.words.meaning_en : map.words.meaning_ko) || '';
       const usedAs = map.used_as || targetWord;
@@ -75,7 +93,6 @@ export default async function BundleWordFillPage({ params, searchParams }: Bundl
       };
     });
 
-  const progress = await getBundleProgressSummary(user?.id, bundle.id, items.length);
   const title = getBundleTitle(bundle, language);
   const effectiveMode = !user && !mode ? 'all' : mode;
 
@@ -155,10 +172,6 @@ export default async function BundleWordFillPage({ params, searchParams }: Bundl
 function limitPracticeItems<T>(items: T[], count?: string) {
   const parsedCount = count ? Number.parseInt(count, 10) : NaN;
   return Number.isFinite(parsedCount) && parsedCount > 0 ? items.slice(0, parsedCount) : items;
-}
-
-function pickRandomMap<T>(maps: T[]) {
-  return maps[Math.floor(Math.random() * maps.length)];
 }
 
 function normalizeOptionWord(value: string) {

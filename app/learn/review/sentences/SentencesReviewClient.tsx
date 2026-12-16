@@ -9,6 +9,7 @@ import { getPublicUrl } from '@/lib/utils';
 import type { ReviewControls } from '@/lib/learning/review-controls';
 import { reviewWordFillMaps, sentenceReviewItems, selectReviewItems, defaultSentenceReviewMode } from '@/lib/learning/review-session';
 import { extractSentenceMappedWords } from '@/lib/practice/interactive-sentence';
+import { selectWordFillMap } from '@/lib/practice/wordfill-target';
 import { formatWordMeaning } from '@/lib/word-meaning';
 import BundleQuizClient from '@/app/bundles/[id]/quiz/BundleQuizClient';
 import BundleScrambleClient, { type ScrambleItem } from '@/app/bundles/[id]/scramble/BundleScrambleClient';
@@ -184,6 +185,7 @@ export default function SentencesReviewClient({
               label={isLearning ? t.learningSetupCount : t.setupCount}
               selectedCount={selectedCount}
               onSelect={setSelectedCount}
+              options={[5, 10, 20, 40]}
               totalCount={eligibleItems.length}
               showAll={showAllCountOption}
               allLabel={t.allCount}
@@ -368,8 +370,9 @@ function recordPracticeResult(bundleId: string, bundleItemId: string, mode: 'qui
 }
 
 function buildReviewWordFillItem(item: ReviewSentenceItem, language: 'ko' | 'en'): WordFillItem {
-  const chosen = reviewWordFillMaps(item)[0];
-  if (!chosen) throw new Error('Word Fill requires a linked word present in the sentence.');
+  const candidates = reviewWordFillMaps(item);
+  if (candidates.length === 0) throw new Error('Word Fill requires a linked word present in the sentence.');
+  const chosen = selectWordFillMap(candidates);
   const word = chosen.words;
   const meaning = formatWordMeaning(language === 'en' ? word.meaning_en : word.meaning_ko)
     || formatWordMeaning(word.meaning_ko) || formatWordMeaning(word.meaning_en) || '';

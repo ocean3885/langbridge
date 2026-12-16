@@ -7,6 +7,7 @@ import { formatWordMeaning } from '@/lib/word-meaning';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getReviewDueAt, isReviewDue } from '@/lib/learning/review-schedule';
 import { getCompletedBundleWordIds } from '@/lib/practice/bundle-word-progress';
+import type { WordFillWordProficiency } from '@/lib/practice/wordfill-target';
 
 export interface ReviewNeededSummary {
   sentences: number;
@@ -27,6 +28,7 @@ export interface ReviewSentenceWordMap {
   id: number;
   used_as: string | null;
   word_id: number;
+  word_proficiency?: WordFillWordProficiency | null;
   words: {
     id: number;
     word: string;
@@ -297,8 +299,38 @@ export async function getReviewSentences(userId: string, limit = 20, scope: Scop
       .select('id, word_sentence_map(id, used_as, word_id, words(id, word, meaning_ko, meaning_en, pos, words_distractor(distractor, meaning_ko, meaning_en)))')
       .in('id', items.slice(offset, offset + 100).map(item => item.id)).order('id').range(from, to)));
   }
+  const wordIds = [...new Set(
+    data.flatMap(row => (row.word_sentence_map || []).map(map => Number(map.word_id))).filter(id => Number.isFinite(id) && id > 0),
+  )];
+  const proficiencyByWordId = new Map<number, WordFillWordProficiency>();
+  if (wordIds.length > 0) {
+    const wordRows: Array<WordFillWordProficiency & { word_id: number }> = [];
+    for (let offset = 0; offset < wordIds.length; offset += 200) {
+      wordRows.push(...await readAll<WordFillWordProficiency & { word_id: number }>((from, to) => createAdminClient()
+        .from('user_word_interactions')
+        .select('word_id, proficiency_level, incorrect_count, streak_count, correct_count')
+        .eq('user_id', userId)
+        .in('word_id', wordIds.slice(offset, offset + 200))
+        .order('id')
+        .range(from, to)));
+    }
+    for (const row of wordRows) {
+      proficiencyByWordId.set(Number(row.word_id), {
+        proficiency_level: Number(row.proficiency_level ?? 0),
+        incorrect_count: Number(row.incorrect_count ?? 0),
+        streak_count: Number(row.streak_count ?? 0),
+        correct_count: Number(row.correct_count ?? 0),
+      });
+    }
+  }
   const byId = new Map((data || []).map(row => [Number(row.id), row.word_sentence_map]));
-  return items.map(item => ({ ...item, word_maps: (byId.get(item.id) || []) as ReviewSentenceWordMap[] }));
+  return items.map(item => ({
+    ...item,
+    word_maps: ((byId.get(item.id) || []) as ReviewSentenceWordMap[]).map(map => ({
+      ...map,
+      word_proficiency: proficiencyByWordId.get(Number(map.word_id)) || null,
+    })),
+  }));
 }
 
 export async function getReviewWords(userId: string, limit = 20, scope: Scope = 'review', bundleId?: string): Promise<ReviewWordItem[]> {

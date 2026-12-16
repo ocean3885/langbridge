@@ -561,6 +561,7 @@ test('scramble never supplies the whole answer and rejects empty questions', () 
 function practiceClientHarness(file, props) {
   const slots = [], effects = [];
   let cursor = 0;
+  let expectedHooks = null;
   const react = {
     useState(initial) {
       const i = cursor++;
@@ -593,7 +594,14 @@ function practiceClientHarness(file, props) {
   function render() {
     cursor = 0;
     let tree = component(props);
-    if (effects.length) { effects.splice(0).forEach(fn => fn()); cursor = 0; tree = component(props); }
+    if (expectedHooks === null) expectedHooks = cursor;
+    else assert.equal(cursor, expectedHooks, `Rendered ${cursor} hooks instead of ${expectedHooks}`);
+    if (effects.length) {
+      effects.splice(0).forEach(fn => fn());
+      cursor = 0;
+      tree = component(props);
+      assert.equal(cursor, expectedHooks, `Rendered ${cursor} hooks instead of ${expectedHooks}`);
+    }
     return tree;
   }
   return { render };
@@ -1417,5 +1425,227 @@ test('summarizeReviewSessionOutcomes summarizes level-ups, maintenance, tomorrow
       needsReviewTomorrow: 1,
       longestNextIntervalDays: 7,
     },
+  );
+});
+
+test('bundle wordfill keeps consistent hook count across mount and session completion', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url, options });
+    return {};
+  };
+  try {
+    const items = [
+      {
+        id: 's1',
+        sentence: 'Quiero tomar café',
+        translation: '커피를 마시고 싶어요',
+        audioUrl: null,
+        targetWord: 'tomar',
+        targetMeaning: '마시다',
+        usedAs: 'tomar',
+        wordId: 101,
+        distractors: [{ word: 'comer', meaning: '먹다' }],
+        mappedWords: [
+          {
+            sentence_id: 1,
+            word_id: 101,
+            used_as: 'tomar',
+            word: 'tomar',
+            meaning_ko: '마시다',
+            meaning_en: 'to drink',
+            pos: ['verb'],
+          },
+        ],
+      },
+      {
+        id: 's2',
+        sentence: 'Buenos días amigo',
+        translation: '좋은 아침 친구',
+        audioUrl: null,
+        targetWord: 'amigo',
+        targetMeaning: '친구',
+        usedAs: 'amigo',
+        wordId: 102,
+        distractors: [{ word: 'casa', meaning: '집' }],
+        mappedWords: [
+          {
+            sentence_id: 2,
+            word_id: 102,
+            used_as: 'amigo',
+            word: 'amigo',
+            meaning_ko: '친구',
+            meaning_en: 'friend',
+            pos: ['noun'],
+          },
+        ],
+      },
+    ];
+    const props = {
+      bundleId: 'b1',
+      title: 'Word Fill Test',
+      language: 'ko',
+      isLoggedIn: true,
+      items,
+      optionItems: items,
+    };
+
+    const h = practiceClientHarness('app/bundles/[id]/wordfill/BundleWordFillClient.tsx', props);
+    let tree = h.render();
+    assert.match(textOf(tree), /Quiero _____ café/);
+
+    const firstOption = elements(tree).find(e => e.type === 'button' && textOf(e) === 'tomar');
+    assert.ok(firstOption);
+    firstOption.props.onClick();
+    tree = h.render();
+
+    const nextBtn = elements(tree).find(e => e.type === 'button' && /다음/.test(textOf(e)));
+    assert.ok(nextBtn);
+    nextBtn.props.onClick();
+    tree = h.render();
+    assert.match(textOf(tree), /Buenos días _____/);
+
+    const secondOption = elements(tree).find(e => e.type === 'button' && textOf(e) === 'amigo');
+    assert.ok(secondOption);
+    secondOption.props.onClick();
+    tree = h.render();
+
+    const finishBtn = elements(tree).find(e => e.type === 'button' && /완료/.test(textOf(e)));
+    assert.ok(finishBtn);
+    finishBtn.props.onClick();
+    tree = h.render();
+    assert.match(textOf(tree), /학습 완료/);
+    assert.equal(calls.filter(c => c.url === '/api/bundle-progress' && c.options.method === 'POST').length, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('selectWordFillMap prioritizes lowest word proficiency, missed history, and tie-breaks cleanly', () => {
+  const { selectWordFillMap } = load('lib/practice/wordfill-target');
+  const candidates = [
+    { word_id: 1, words: { id: 1, word: 'uno' } },
+    { word_id: 2, words: { id: 2, word: 'dos' } },
+    { word_id: 3, words: { id: 3, word: 'tres' } },
+  ];
+
+  // Unstudied word (no row => level 0) beats higher-proficiency words.
+  const map1 = new Map([
+    [1, { proficiency_level: 3, incorrect_count: 0, streak_count: 4, correct_count: 5 }],
+    [3, { proficiency_level: 1, incorrect_count: 0, streak_count: 1, correct_count: 1 }],
+  ]);
+  assert.equal(selectWordFillMap(candidates, map1, () => 0).word_id, 2);
+
+  // At the same level, higher incorrect_count takes priority over untouched level-0 words.
+  const map2 = new Map([
+    [1, { proficiency_level: 0, incorrect_count: 2, streak_count: 0, correct_count: 0 }],
+    [3, { proficiency_level: 2, incorrect_count: 5, streak_count: 2, correct_count: 3 }],
+  ]);
+  assert.equal(selectWordFillMap(candidates, map2, () => 0.9).word_id, 1);
+
+  // Same level and incorrect_count break ties by lower streak_count, then lower correct_count.
+  const map3 = new Map([
+    [1, { proficiency_level: 1, incorrect_count: 1, streak_count: 2, correct_count: 2 }],
+    [2, { proficiency_level: 1, incorrect_count: 1, streak_count: 1, correct_count: 4 }],
+    [3, { proficiency_level: 1, incorrect_count: 1, streak_count: 1, correct_count: 2 }],
+  ]);
+  assert.equal(selectWordFillMap(candidates, map3, () => 0).word_id, 3);
+
+  // Exact ties are sampled uniformly using random().
+  const map4 = new Map([
+    [1, { proficiency_level: 2, incorrect_count: 0, streak_count: 2, correct_count: 2 }],
+    [2, { proficiency_level: 1, incorrect_count: 0, streak_count: 1, correct_count: 1 }],
+    [3, { proficiency_level: 1, incorrect_count: 0, streak_count: 1, correct_count: 1 }],
+  ]);
+  assert.equal(selectWordFillMap(candidates, map4, () => 0).word_id, 2);
+  assert.equal(selectWordFillMap(candidates, map4, () => 0.99).word_id, 3);
+
+  // Inline word_proficiency (review path) takes precedence when provided.
+  const inlineCandidates = [
+    { word_id: 1, word_proficiency: { proficiency_level: 4, incorrect_count: 0, streak_count: 5, correct_count: 6 } },
+    { word_id: 2, word_proficiency: { proficiency_level: 1, incorrect_count: 1, streak_count: 0, correct_count: 1 } },
+  ];
+  assert.equal(selectWordFillMap(inlineCandidates, undefined, () => 0).word_id, 2);
+});
+
+test('getReviewSentences hydrates word_proficiency and review wordfill selects weakest word', async () => {
+  const { service, tables, interaction } = reviewFixture();
+  const wordMaps = [
+    {
+      id: 101,
+      used_as: 'hola',
+      word_id: 11,
+      words: { id: 11, word: 'hola', meaning_ko: '안녕', meaning_en: 'hello', pos: ['interj'], words_distractor: [] },
+    },
+    {
+      id: 102,
+      used_as: 'amigo',
+      word_id: 12,
+      words: { id: 12, word: 'amigo', meaning_ko: '친구', meaning_en: 'friend', pos: ['noun'], words_distractor: [] },
+    },
+  ];
+  tables.user_sentence_interactions[0].sentences = {
+    id: 1,
+    sentence: 'hola amigo',
+    translation: '안녕 친구',
+    word_sentence_map: wordMaps,
+  };
+  // Word 11 has level 3; Word 12 has level 0 with an incorrect attempt (weakest).
+  tables.user_word_interactions = [
+    { ...interaction, id: 'wi1', word_id: 11, proficiency_level: 3, incorrect_count: 0, streak_count: 3, correct_count: 4, words: wordMaps[0].words },
+    { ...interaction, id: 'wi2', word_id: 12, proficiency_level: 0, incorrect_count: 2, streak_count: 0, correct_count: 0, words: wordMaps[1].words },
+  ];
+
+  const reviewSentences = await service.getReviewSentences('u1');
+  assert.equal(reviewSentences.length, 1);
+  assert.equal(reviewSentences[0].word_maps[0].word_proficiency.proficiency_level, 3);
+  assert.equal(reviewSentences[0].word_maps[1].word_proficiency.incorrect_count, 2);
+
+  const h = practiceClientHarness('app/learn/review/sentences/SentencesReviewClient.tsx', {
+    initialItems: reviewSentences,
+    availableReviewCount: 1,
+    language: 'ko',
+  });
+  let tree = h.render();
+  elements(tree).find(e => e.type === 'button' && /단어 채우기/.test(textOf(e))).props.onClick();
+  tree = h.render();
+  elements(tree).find(e => e.type === 'button' && /시작/.test(textOf(e))).props.onClick();
+  tree = h.render();
+  const wordFillNode = elements(tree).find(e => typeof e.type === 'function');
+  assert.ok(wordFillNode);
+  assert.equal(wordFillNode.props.items[0].wordId, 12);
+  assert.equal(wordFillNode.props.items[0].targetWord, 'amigo');
+});
+
+test('PracticeCountSelector shows 40 option when total exceeds 40 and avoids duplicate when showing all 40', () => {
+  const { PracticeCountSelector } = load('components/practice/PracticeCountSelector');
+
+  const moreThanForty = PracticeCountSelector({
+    label: '이번에 연습할 분량을 골라주세요 (최대 40개)',
+    totalCount: 40,
+    selectedCount: 10,
+    onSelect: () => {},
+    options: [5, 10, 20, 40],
+    showAll: false,
+    allLabel: n => `전체 ${n}개`,
+  });
+  assert.deepEqual(
+    elements(moreThanForty).filter(e => e.type === 'button').map(textOf),
+    ['5', '10', '20', '40'],
+  );
+
+  const exactForty = PracticeCountSelector({
+    label: '이번에 연습할 분량을 골라주세요 (최대 40개)',
+    totalCount: 40,
+    selectedCount: 10,
+    onSelect: () => {},
+    options: [5, 10, 20, 40],
+    showAll: true,
+    allLabel: n => `전체 ${n}개`,
+  });
+  assert.deepEqual(
+    elements(exactForty).filter(e => e.type === 'button').map(textOf),
+    ['5', '10', '20', '전체 40개'],
   );
 });

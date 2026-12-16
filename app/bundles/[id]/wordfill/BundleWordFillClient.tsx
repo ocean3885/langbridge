@@ -270,6 +270,22 @@ export default function BundleWordFillClient({
     };
   }, []);
 
+  const goNext = () => {
+    wordSheet.closeSheet();
+    if (index + 1 >= sessionItems.length) {
+      setFinished(true);
+      onFinish?.();
+      return;
+    }
+    setIndex((value) => value + 1);
+    setSelected(null);
+  };
+
+  usePracticeEnterKey({
+    enabled: Boolean(mounted && current && !finished && selected && !wordSheet.selectedMapping),
+    onEnter: goNext,
+  });
+
   if (!mounted) {
     return (
       <div className="mx-auto flex min-h-[60vh] max-w-2xl flex-col items-center justify-center gap-5 text-center">
@@ -300,17 +316,6 @@ export default function BundleWordFillClient({
     playCurrentSentenceAudio(current.audioUrl);
   };
 
-  const goNext = () => {
-    wordSheet.closeSheet();
-    if (index + 1 >= sessionItems.length) {
-      setFinished(true);
-      onFinish?.();
-      return;
-    }
-    setIndex((value) => value + 1);
-    setSelected(null);
-  };
-
   const retryMissed = () => {
     const missed = sessionItems.filter((item) => missedIds.includes(item.id));
     if (missed.length === 0) return;
@@ -334,11 +339,6 @@ export default function BundleWordFillClient({
   };
 
   const backLink = backHref || (bundleId ? `/bundles/${bundleId}/wordfill` : '/bundles');
-
-  usePracticeEnterKey({
-    enabled: Boolean(mounted && current && !finished && selected && !wordSheet.selectedMapping),
-    onEnter: goNext,
-  });
 
   if (!current) {
     return <Empty bundleId={bundleId} backHref={backLink} title={title} text={t.empty} back={t.back} />;
