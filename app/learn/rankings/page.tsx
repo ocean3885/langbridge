@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { ArrowRight, Home } from 'lucide-react';
 import { getAppUserFromServer, getDisplayLanguage } from '@/lib/auth/app-user';
 import { getLeaderboard } from '@/lib/supabase/services/leaderboard';
 import ProgressMobileMenu from '../progress/ProgressMobileMenu';
@@ -7,18 +8,24 @@ import RankingsClient from './RankingsClient';
 
 type DisplayLanguage = 'ko' | 'en';
 
+export const dynamic = 'force-dynamic';
+
 const copy = {
   ko: {
     loginRequired: '로그인이 필요합니다.',
     goToLogin: '로그인 페이지로 이동',
+    learnHome: 'Learn 홈',
     title: '학습 랭킹',
-    subtitle: '다른 학습자들과 함께 실력을 겨루고 꾸준한 학습 동기를 얻어보세요.',
+    subtitle: '꾸준히 쌓은 학습 기록을 다른 학습자들과 함께 확인해보세요.',
+    startLearning: '학습하러 가기',
   },
   en: {
     loginRequired: 'Login is required.',
     goToLogin: 'Go to Login Page',
-    title: 'Leaderboard',
-    subtitle: 'Compete with other learners and stay motivated every day.',
+    learnHome: 'Learn Home',
+    title: 'Rankings',
+    subtitle: 'Track your steady progress alongside other learners.',
+    startLearning: 'Start learning',
   },
 };
 
@@ -52,31 +59,40 @@ export default async function LearnRankingsPage() {
   });
 
   return (
-    <div className="min-h-[calc(100vh-64px)] bg-zinc-50 dark:bg-zinc-950">
-      <div className="mx-auto grid max-w-7xl grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)]">
+    <main className="mx-auto max-w-7xl px-0 pb-10 text-[#171717] dark:text-zinc-100 lg:px-2">
+      <div className="grid min-h-[calc(100vh-140px)] gap-0 overflow-hidden rounded-none border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950 lg:grid-cols-[238px_1fr] lg:rounded-xl lg:border">
         <ProgressSidebar language={lang} activeIndex={5} />
-        <main className="min-w-0 px-4 py-6 sm:px-8">
-          <div className="mb-6 flex items-center justify-between">
+        <ProgressMobileMenu language={lang} activeIndex={5} />
+
+        <section className="min-w-0 px-4 py-7 pb-24 sm:px-8 lg:px-10 lg:pb-10">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <h1 className="text-2xl font-black tracking-tight text-zinc-900 dark:text-white sm:text-3xl">
-                🏆 {t.title}
-              </h1>
-              <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
+              <Link
+                href="/learn"
+                className="mb-3 inline-flex items-center gap-1.5 text-sm font-semibold text-zinc-500 transition hover:text-[#2f7f45] dark:text-zinc-400 dark:hover:text-emerald-300"
+              >
+                <Home className="h-4 w-4" />
+                {t.learnHome}
+              </Link>
+              <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">{t.title}</h1>
+              <p className="mt-3 text-sm leading-6 text-zinc-600 dark:text-zinc-300">
                 {t.subtitle}
               </p>
             </div>
-            <div className="lg:hidden">
-              <ProgressMobileMenu language={lang} activeIndex={5} />
-            </div>
+            <Link
+              href="/learn"
+              className="inline-flex w-fit items-center gap-2 rounded-full bg-[#3f9657] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#2f7d4a]"
+            >
+              {t.startLearning}
+              <ArrowRight className="h-4 w-4" />
+            </Link>
           </div>
 
-          <RankingsClient
-            language={lang}
-            currentUserId={user.id}
-            initialData={initialLeaderboard}
-          />
-        </main>
+          <div className="mt-6 lg:mt-8">
+            <RankingsClient language={lang} initialData={initialLeaderboard} />
+          </div>
+        </section>
       </div>
-    </div>
+    </main>
   );
 }

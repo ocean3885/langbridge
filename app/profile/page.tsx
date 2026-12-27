@@ -9,7 +9,9 @@ import {
 import Link from 'next/link';
 import { Card, CardHeader, CardTitle, CardContent, CardDescription } from '@/components/ui/card';
 import { ProfileBillingRefresh } from './ProfileBillingRefresh';
+import { ProfileNicknameForm } from './ProfileNicknameForm';
 import { ProfilePasswordForm } from './ProfilePasswordForm';
+import { getUserProfileById } from '@/lib/supabase/services/user-profiles';
 
 const translations = {
   ko: {
@@ -45,7 +47,6 @@ const translations = {
     syncNotice: 'Paddle에서 변경한 내용은 웹훅 처리 후 반영됩니다. 상태가 바로 바뀌지 않으면 잠시 후 이 페이지를 새로고침해 주세요.',
     managedExternally: '이 구독은 Paddle 외부에서 관리됩니다.',
     subscribe: '구독하기',
-    footerNote: '향후 프로필 편집 기능이 추가될 예정입니다.',
     loginRequired: '로그인이 필요합니다.',
     goToLogin: '로그인 페이지로 이동',
     unknown: '알 수 없음'
@@ -83,7 +84,6 @@ const translations = {
     syncNotice: 'Changes made in Paddle appear after webhook processing. Refresh this page shortly if the status has not updated yet.',
     managedExternally: 'This subscription is managed outside Paddle.',
     subscribe: 'Subscribe',
-    footerNote: 'Profile editing will be added in the future.',
     loginRequired: 'Login required.',
     goToLogin: 'Go to Login Page',
     unknown: 'Unknown'
@@ -111,7 +111,11 @@ export default async function ProfilePage({ searchParams }: ProfilePageProps) {
   }
 
   const t = translations[lang];
-  let subscription = await getUserSubscriptionSummary(user.id);
+  const [initialSubscription, profile] = await Promise.all([
+    getUserSubscriptionSummary(user.id),
+    getUserProfileById(user.id),
+  ]);
+  let subscription = initialSubscription;
   if (subscription.provider === 'paddle') {
     const billingReference = await getPaddleBillingReference(user.id);
     if (billingReference?.subscriptionId) {
@@ -168,6 +172,7 @@ export default async function ProfilePage({ searchParams }: ProfilePageProps) {
                 {user.createdAt ? new Date(user.createdAt).toLocaleString(lang === 'ko' ? 'ko-KR' : 'en-US') : t.unknown}
               </p>
             </div>
+            <ProfileNicknameForm initialNickname={profile?.nickname ?? null} language={lang} />
           </CardContent>
         </Card>
 
@@ -281,10 +286,6 @@ export default async function ProfilePage({ searchParams }: ProfilePageProps) {
         </Card>
 
         <ProfilePasswordForm language={lang} />
-      </div>
-
-      <div className="mt-6">
-        <p className="text-gray-500 text-sm">{t.footerNote}</p>
       </div>
     </div>
   );
