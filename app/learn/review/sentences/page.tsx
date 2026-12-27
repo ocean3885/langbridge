@@ -3,6 +3,8 @@ import { parseReviewSettings, REVIEW_MAX_COUNT } from '@/lib/learning/review-ses
 import { redirect } from 'next/navigation';
 import { getAppUserFromServer, getDisplayLanguage } from '@/lib/auth/app-user';
 import { getBundleReviewSummary, getReviewNeededSummary, getReviewSentenceOptionPool, getSentenceReviewSession, getReviewSentences } from '@/lib/supabase/services/learning-review';
+import { getBundle } from '@/lib/supabase/services/bundles';
+import { getBundleTitle } from '@/app/bundles/bundle-utils';
 import SentencesReviewClient from './SentencesReviewClient';
 
 export const dynamic = 'force-dynamic';
@@ -34,10 +36,11 @@ export default async function SentencesReviewPage({ searchParams }: { searchPara
     redirect(`/auth/login?redirectTo=${encodeURIComponent('/learn/review/sentences?' + query.toString())}`);
   }
 
-  const [language, reviewNeededSummary, optionPool] = await Promise.all([
+  const [language, reviewNeededSummary, optionPool, bundle] = await Promise.all([
     getDisplayLanguage(),
     bundleId ? getBundleReviewSummary(user.id, bundleId) : getReviewNeededSummary(user.id),
     getReviewSentenceOptionPool(user.id, 40),
+    bundleId ? getBundle(bundleId) : Promise.resolve(null),
   ]);
   const session = sessionKind === 'review' ? await getSentenceReviewSession(user.id, language, bundleId, optionPool) : null;
   const reviewItems = session?.items ?? await getReviewSentences(
@@ -59,6 +62,8 @@ export default async function SentencesReviewPage({ searchParams }: { searchPara
         settings={settings}
         returnTo={safeReturnTo}
         bundleId={bundleId}
+        bundleTitle={bundle ? getBundleTitle(bundle, language) : null}
+        otherAvailableCount={reviewNeededSummary.availableWords}
         optionPool={optionPool}
       />
     );

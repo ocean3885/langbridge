@@ -3,6 +3,8 @@ import { parseReviewSettings, REVIEW_MAX_COUNT } from '@/lib/learning/review-ses
 import { redirect } from 'next/navigation';
 import { getAppUserFromServer, getDisplayLanguage } from '@/lib/auth/app-user';
 import { getBundleReviewSummary, getReviewNeededSummary, getReviewWordOptionPool, getReviewWords } from '@/lib/supabase/services/learning-review';
+import { getBundle } from '@/lib/supabase/services/bundles';
+import { getBundleTitle } from '@/app/bundles/bundle-utils';
 import { listWordUsageDetails } from '@/lib/supabase/services/word-sentence-map';
 import WordsReviewClient from './WordsReviewClient';
 
@@ -35,10 +37,11 @@ export default async function WordsReviewPage({ searchParams }: { searchParams: 
     redirect(`/auth/login?redirectTo=${encodeURIComponent('/learn/review/words?' + query.toString())}`);
   }
 
-  const [language, reviewNeededSummary, optionPool] = await Promise.all([
+  const [language, reviewNeededSummary, optionPool, bundle] = await Promise.all([
     getDisplayLanguage(),
     bundleId ? getBundleReviewSummary(user.id, bundleId) : getReviewNeededSummary(user.id),
     getReviewWordOptionPool(user.id, 40),
+    bundleId ? getBundle(bundleId) : Promise.resolve(null),
   ]);
   const reviewItems = await getReviewWords(
     user.id,
@@ -59,6 +62,8 @@ export default async function WordsReviewPage({ searchParams }: { searchParams: 
         returnTo={safeReturnTo}
         wordUsageDetails={wordUsageDetails}
         bundleId={bundleId}
+        bundleTitle={bundle ? getBundleTitle(bundle, language) : null}
+        otherAvailableCount={reviewNeededSummary.availableSentences}
         optionPool={optionPool}
       />
     );

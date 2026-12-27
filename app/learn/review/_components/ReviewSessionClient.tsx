@@ -2,14 +2,22 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BookOpen, Clock3, MessagesSquare } from 'lucide-react';
 import { PracticeCountSelector, type PracticeCountValue } from '@/components/practice/PracticeCountSelector';
 import { PracticeCompletionFeedback } from '@/components/practice/PracticeCompletionFeedback';
 import WordPracticeClient from '@/components/practice/WordPracticeClient';
 import SentencesReviewClient from '../sentences/SentencesReviewClient';
 import type { ReviewNeededSummary, ReviewSentenceItem, ReviewWordItem } from '@/lib/supabase/services/learning-review';
 import type { WordUsageDetail } from '@/lib/supabase/services/word-sentence-map';
-import { selectReviewItems, sentenceReviewItems, summarizeReviewSessionOutcomes, type SentenceReviewMode } from '@/lib/learning/review-session';
+import {
+  getReviewCountOptions,
+  resolveReviewCountSelection,
+  REVIEW_MAX_COUNT,
+  selectReviewItems,
+  sentenceReviewItems,
+  summarizeReviewSessionOutcomes,
+  type SentenceReviewMode,
+} from '@/lib/learning/review-session';
 import type { ReviewResult } from '@/lib/learning/review-result';
 import type { PracticeMode } from '@/lib/practice/registry';
 import { requestReviewJson } from '@/lib/learning/review-request';
@@ -20,10 +28,10 @@ type Attempt = { payload: ReviewResult; state: 'pending' | 'saved' | 'failed'; r
 const button = 'inline-flex min-h-11 items-center justify-center rounded-lg border border-zinc-300 px-4 py-2 text-sm font-bold disabled:opacity-50 dark:border-zinc-700';
 const primary = `${button} border-transparent bg-[#3f9657] text-white hover:bg-[#2f7d4a]`;
 
-export default function ReviewSessionClient({ type, items, availableCount, language, settings, returnTo, wordUsageDetails = [], bundleId, optionPool = [], modeCounts }: {
+export default function ReviewSessionClient({ type, items, availableCount, language, settings, returnTo, wordUsageDetails = [], bundleId, bundleTitle = null, otherAvailableCount = 0, optionPool = [], modeCounts }: {
   type: 'words' | 'sentences'; items: Item[]; availableCount: number; language: 'ko' | 'en';
   settings: { mode: string; count: number; autoStart: boolean }; returnTo?: string; wordUsageDetails?: WordUsageDetail[];
-  bundleId?: string; optionPool?: Item[]; modeCounts?: Record<SentenceReviewMode, number>;
+  bundleId?: string; bundleTitle?: string | null; otherAvailableCount?: number; optionPool?: Item[]; modeCounts?: Record<SentenceReviewMode, number>;
 }) {
   const ko = language === 'ko';
   const returnHref = returnTo || '/learn/review';
@@ -35,11 +43,26 @@ export default function ReviewSessionClient({ type, items, availableCount, langu
     : (ko ? '복습 목록으로' : 'Back to review');
   const sentenceOptionPool = type === 'sentences' && optionPool.length > 0 ? (optionPool as ReviewSentenceItem[]) : undefined;
   const poolItems = optionPool.length > 0 ? optionPool : items;
-  const resolvedMode = type === 'sentences' && !sentenceReviewItems(items as ReviewSentenceItem[], settings.mode as SentenceReviewMode, language, sentenceOptionPool).length
-    ? (['quiz', 'scramble', 'wordfill', 'flashcards'] as SentenceReviewMode[]).find(m => sentenceReviewItems(items as ReviewSentenceItem[], m, language, sentenceOptionPool).length > 0) || settings.mode
+  const getModeEligibleCount = (targetMode: string) =>
+    type === 'sentences'
+      ? sentenceReviewItems(items as ReviewSentenceItem[], targetMode as SentenceReviewMode, language, sentenceOptionPool).length
+      : items.length;
+  const getModeTotalCount = (targetMode: string) =>
+    type === 'sentences' ? (modeCounts?.[targetMode as SentenceReviewMode] ?? getModeEligibleCount(targetMode)) : availableCount;
+  const resolvedMode = type === 'sentences' && !getModeEligibleCount(settings.mode)
+    ? (['quiz', 'scramble', 'wordfill', 'flashcards'] as SentenceReviewMode[]).find(m => getModeEligibleCount(m) > 0) || settings.mode
     : settings.mode;
+  const initialEligibleCount = getModeEligibleCount(resolvedMode);
   const [mode, setMode] = useState(resolvedMode);
-  const [count, setCount] = useState<PracticeCountValue>(availableCount <= items.length && items.length <= settings.count ? 'all' : Math.min(items.length, settings.count));
+  const [count, setCount] = useState<PracticeCountValue>(() =>
+    settings.autoStart
+      ? Math.min(initialEligibleCount, settings.count)
+      : resolveReviewCountSelection({
+          preferred: settings.count,
+          eligibleCount: initialEligibleCount,
+          modeTotalCount: getModeTotalCount(resolvedMode),
+        }),
+  );
   const [phase, setPhase] = useState<'setup' | 'practice' | 'finished'>('setup');
   const [active, setActive] = useState<Item[]>([]);
   const [sessionId, setSessionId] = useState('');
@@ -268,22 +291,166 @@ export default function ReviewSessionClient({ type, items, availableCount, langu
     </section>;
   }
 
-  return <section className="mx-auto max-w-2xl space-y-6 px-4 py-8">
-    <Link href={returnHref} className="inline-flex items-center gap-1.5 text-sm font-semibold text-zinc-600 underline transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100">
-      <ArrowLeft className="h-4 w-4" />
-      <span>{returnLabel}</span>
-    </Link>
-    <h1 className="text-3xl font-bold">{title}</h1>
-    {!items.length ? <><p>{ko ? '지금 복습할 항목이 없습니다. 최신 복습 목록에서 다음 일정을 확인하세요.' : 'Nothing is due right now. Check review home for your next schedule.'}</p><a href="/learn/review" className={primary}>{ko ? '복습 목록 확인' : 'Check review home'}</a></> : <>
-      <p className="text-sm text-zinc-500">{ko ? `${availableCount}개 중 오늘 복습할 분량을 골라보세요.` : `Choose how many of the ${availableCount} items to review.`}</p>
-      {resolvedMode !== settings.mode && <p className="text-sm">{ko ? '퀴즈 선택지가 부족해 스크램블로 안내합니다.' : 'Scramble is available because there are not enough quiz alternatives.'}</p>}
-      <fieldset><legend className="mb-3 font-bold">{ko ? '복습 방식' : 'Review mode'}</legend><div className="flex flex-wrap gap-2">{modes.map(option => {
-        const disabled = type === 'sentences' && !sentenceReviewItems(items as ReviewSentenceItem[], option.id as SentenceReviewMode, language, sentenceOptionPool).length;
-        return <button key={option.id} className={`${button} ${mode === option.id ? 'border-green-600 bg-green-50 text-green-800 dark:bg-green-950 dark:text-green-100' : ''}`} aria-pressed={mode === option.id} disabled={disabled} onClick={() => { setMode(option.id); const size = type === 'sentences' ? sentenceReviewItems(items as ReviewSentenceItem[], option.id as SentenceReviewMode, language, sentenceOptionPool).length : items.length; setCount(availableCount <= items.length && size <= 10 ? 'all' : Math.min(10, size)); }}>{option.label}</button>;
-      })}</div></fieldset>
-      {readOnly && <p className="text-sm text-zinc-500">{ko ? '문장을 편하게 읽는 방식이에요. 복습을 마치려면 퀴즈나 스크램블을 선택해주세요.' : 'Read at your own pace. Choose a quiz or scramble to complete your review.'}</p>}
-      <PracticeCountSelector label={ko ? `이번에 연습할 분량을 골라주세요 (최대 ${Math.min(40, eligible.length)}개)` : `Choose up to ${Math.min(40, eligible.length)} items`} options={[...new Set([Math.min(5, eligible.length), 10, 20, Math.min(40, eligible.length)])].filter(n => n > 0).sort((a, b) => a - b)} totalCount={Math.min(40, eligible.length)} selectedCount={count} onSelect={setCount} showAll={(type === 'sentences' ? modeCounts?.[mode as SentenceReviewMode] ?? availableCount : availableCount) <= Math.min(40, eligible.length)} allLabel={n => ko ? `전체 ${n}개` : `All ${n}`} />
-      <button disabled={!eligible.length} onClick={start} className={`${primary} w-full`}>{ko ? `${Math.min(count === 'all' ? 40 : count, eligible.length)}개 ${readOnly ? '다시 보기' : '복습 시작'}` : `Start ${Math.min(count === 'all' ? 40 : count, eligible.length)} items`}</button>
-    </>}
-  </section>;
+  const currentMaxCount = Math.min(REVIEW_MAX_COUNT, eligible.length);
+  const currentModeTotal = getModeTotalCount(mode);
+  const resolvedStartCount = Math.min(count === 'all' ? REVIEW_MAX_COUNT : count, eligible.length);
+  const estimatedMinutes = Math.max(1, Math.ceil(resolvedStartCount / 5));
+  const resolvedModeLabel = modes.find(option => option.id === resolvedMode)?.label || resolvedMode;
+  const otherType = type === 'words' ? 'sentences' : 'words';
+  const switchQuery = new URLSearchParams();
+  if (bundleId) switchQuery.set('bundleId', bundleId);
+  if (returnTo) switchQuery.set('returnTo', returnTo);
+  const switchHref = `/learn/review/${otherType}${switchQuery.toString() ? `?${switchQuery.toString()}` : ''}`;
+
+  return (
+    <section className="mx-auto max-w-2xl space-y-5 px-4 py-8">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Link
+          href={returnHref}
+          className="inline-flex items-center gap-1.5 text-sm font-semibold text-zinc-500 transition hover:text-[#2f7f45] dark:text-zinc-400 dark:hover:text-emerald-300"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>{returnLabel}</span>
+        </Link>
+
+        {otherAvailableCount > 0 && (
+          <Link
+            href={switchHref}
+            className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3 py-1.5 text-xs font-bold text-zinc-700 transition hover:border-[#9ccfac] hover:bg-[#f5fbf4] hover:text-[#2f7f45] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-emerald-700"
+          >
+            {otherType === 'words' ? <BookOpen className="h-3.5 w-3.5" /> : <MessagesSquare className="h-3.5 w-3.5" />}
+            <span>
+              {otherType === 'words'
+                ? ko ? `단어 복습 (${otherAvailableCount})` : `Words (${otherAvailableCount})`
+                : ko ? `문장 복습 (${otherAvailableCount})` : `Sentences (${otherAvailableCount})`}
+            </span>
+          </Link>
+        )}
+      </div>
+
+      <div>
+        {bundleTitle && (
+          <p className="mb-1.5 inline-flex items-center rounded-full bg-[#eef8ef] px-2.5 py-0.5 text-xs font-bold text-[#2f7f45] dark:bg-emerald-950/60 dark:text-emerald-300">
+            {ko ? `번들 복습 · ${bundleTitle}` : `Bundle · ${bundleTitle}`}
+          </p>
+        )}
+        <h1 className="text-3xl font-bold tracking-tight text-zinc-950 dark:text-white">{title}</h1>
+        {items.length > 0 && (
+          <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
+            {ko
+              ? `${availableCount.toLocaleString()}개 중 오늘 복습할 방식과 분량을 골라보세요.`
+              : `Choose a mode and how many of the ${availableCount.toLocaleString()} due items to review.`}
+          </p>
+        )}
+      </div>
+
+      {!items.length ? (
+        <div className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+          <p className="text-sm text-zinc-600 dark:text-zinc-300">
+            {ko ? '지금 복습할 항목이 없습니다. 최신 복습 목록에서 다음 일정을 확인하세요.' : 'Nothing is due right now. Check review home for your next schedule.'}
+          </p>
+          <a href="/learn/review" className={primary}>
+            {ko ? '복습 목록 확인' : 'Check review home'}
+          </a>
+        </div>
+      ) : (
+        <div className="space-y-6 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-900 sm:p-6">
+          {resolvedMode !== settings.mode && (
+            <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
+              {ko
+                ? `선택한 방식의 문항이 부족해 '${resolvedModeLabel}' 방식으로 안내합니다.`
+                : `Not enough items for the requested mode. Switched to ${resolvedModeLabel}.`}
+            </p>
+          )}
+
+          <fieldset>
+            <legend className="mb-3 text-sm font-semibold text-zinc-500 dark:text-zinc-400">
+              {ko ? '복습 방식' : 'Review mode'}
+            </legend>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {modes.map(option => {
+                const optionEligible = getModeEligibleCount(option.id);
+                const optionTotal = getModeTotalCount(option.id);
+                const disabled = type === 'sentences' && optionEligible === 0;
+                const active = mode === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    aria-pressed={active}
+                    disabled={disabled}
+                    onClick={() => {
+                      setMode(option.id);
+                      setCount(prev =>
+                        resolveReviewCountSelection({
+                          preferred: prev,
+                          eligibleCount: optionEligible,
+                          modeTotalCount: optionTotal,
+                        }),
+                      );
+                    }}
+                    className={`flex min-h-11 items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left text-sm font-bold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                      active
+                        ? 'border-[#3f9657] bg-[#f3fbf4] text-[#2f7f45] dark:border-emerald-500 dark:bg-emerald-950/40 dark:text-emerald-200'
+                        : 'border-zinc-200 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    <span className="truncate">{option.label}</span>
+                    {type === 'sentences' && (
+                      <span
+                        className={`shrink-0 text-xs font-semibold tabular-nums ${
+                          active ? 'text-[#3f9657] dark:text-emerald-300' : 'text-zinc-400 dark:text-zinc-500'
+                        }`}
+                      >
+                        {ko ? `${optionTotal}개` : optionTotal}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            {readOnly && (
+              <p className="mt-2.5 text-xs text-zinc-500 dark:text-zinc-400">
+                {ko ? '문장을 편하게 읽는 방식이에요. 복습을 마치려면 퀴즈나 스크램블을 선택해주세요.' : 'Read at your own pace. Choose a quiz or scramble to complete your review.'}
+              </p>
+            )}
+          </fieldset>
+
+          <div className="border-t border-zinc-100 pt-5 dark:border-zinc-800">
+            <PracticeCountSelector
+              label={ko ? `이번에 연습할 분량을 골라주세요 (최대 ${currentMaxCount}개)` : `Choose up to ${currentMaxCount} items`}
+              options={getReviewCountOptions(currentMaxCount)}
+              totalCount={currentMaxCount}
+              selectedCount={count}
+              onSelect={setCount}
+              showAll={currentModeTotal <= currentMaxCount}
+              allLabel={n => (ko ? `전체 ${n}개` : `All ${n}`)}
+            />
+          </div>
+
+          <div className="flex flex-col gap-3 border-t border-zinc-100 pt-5 dark:border-zinc-800">
+            {eligible.length > 0 && (
+              <p className="flex items-center justify-center gap-1.5 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+                <Clock3 className="h-3.5 w-3.5" aria-hidden="true" />
+                {ko ? `예상 소요 시간 약 ${estimatedMinutes}분` : `Estimated time: ~${estimatedMinutes} min`}
+              </p>
+            )}
+            <button
+              type="button"
+              disabled={!eligible.length}
+              onClick={start}
+              className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#3f9657] px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#2f7d4a] disabled:opacity-50"
+            >
+              <span>
+                {ko
+                  ? `${resolvedStartCount}개 ${readOnly ? '다시 보기' : '복습 시작'}`
+                  : `Start ${resolvedStartCount} items`}
+              </span>
+              <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
 }

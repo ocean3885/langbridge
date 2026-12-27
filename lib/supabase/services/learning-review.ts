@@ -19,6 +19,8 @@ export interface ReviewNeededSummary {
   availableTotal: number;
   lowestSentenceLevel: number | null;
   lowestWordLevel: number | null;
+  hasIncorrectSentences?: boolean;
+  hasIncorrectWords?: boolean;
   nextReviewAt: string | null;
   firstSentence?: ReviewPriority | null;
   firstWord?: ReviewPriority | null;
@@ -229,6 +231,8 @@ export async function getReviewNeededSummary(userId: string): Promise<ReviewNeed
     availableSentences: dueSentences.length, availableWords: dueWords.length,
     availableTotal: dueSentences.length + dueWords.length,
     lowestSentenceLevel: lowest(dueSentences), lowestWordLevel: lowest(dueWords),
+    hasIncorrectSentences: dueSentences.some(row => row.interaction.metadata?.last_practice_is_correct === false),
+    hasIncorrectWords: dueWords.some(row => row.interaction.metadata?.last_practice_is_correct === false),
     nextReviewAt: future[0]?.toISOString() || null,
     firstSentence: dueSentences[0] ? reviewPriority(dueSentences[0].interaction) : null,
     firstWord: dueWords[0] ? reviewPriority(dueWords[0].interaction) : null,

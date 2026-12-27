@@ -74,3 +74,36 @@ test('stalled review writes time out and can retry the identical answer', async 
     assert.deepEqual(bodies, [payload, payload]);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+test('review count selection stays aligned with visible buttons across mode switches', () => {
+  const { getReviewCountOptions, resolveReviewCountSelection } = loadModules()('lib/learning/review-session.ts');
+
+  assert.deepEqual(getReviewCountOptions(40), [5, 10, 20, 40]);
+  assert.deepEqual(getReviewCountOptions(7), [5, 7]);
+  assert.deepEqual(getReviewCountOptions(3), [3]);
+
+  // Mode with only 7 eligible sentences out of 204 total: preferred 10 snaps to 'all' (matches visible [5, 전체 7개]).
+  assert.equal(
+    resolveReviewCountSelection({ preferred: 10, eligibleCount: 7, modeTotalCount: 7 }),
+    'all',
+  );
+  // Switching to a mode with 40 eligible (204 total) preserves 20.
+  assert.equal(
+    resolveReviewCountSelection({ preferred: 20, eligibleCount: 40, modeTotalCount: 204 }),
+    20,
+  );
+  // Switching from 40 to a smaller mode (14 eligible, 14 total) snaps to 'all'.
+  assert.equal(
+    resolveReviewCountSelection({ preferred: 40, eligibleCount: 14, modeTotalCount: 14 }),
+    'all',
+  );
+  // Full pool (116 due, capped at 40) keeps 10 and snaps 'all' to 40.
+  assert.equal(
+    resolveReviewCountSelection({ preferred: 10, eligibleCount: 40, modeTotalCount: 116 }),
+    10,
+  );
+  assert.equal(
+    resolveReviewCountSelection({ preferred: 'all', eligibleCount: 40, modeTotalCount: 116 }),
+    40,
+  );
+});

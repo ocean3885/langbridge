@@ -266,9 +266,8 @@ async function fetchProficiencyLevels(
   for (let from = 0; ; from += pageSize) {
     const { data, error } = await supabase
       .from(table)
-      .select('proficiency_level')
+      .select('proficiency_level, correct_count, incorrect_count, last_reviewed_at, metadata')
       .eq('user_id', userId)
-      .gt('proficiency_level', 0)
       .order('id', { ascending: true })
       .range(from, from + pageSize - 1);
 
@@ -278,7 +277,20 @@ async function fetchProficiencyLevels(
     }
 
     const rows = data || [];
-    levels.push(...rows.map(row => Number(row.proficiency_level || 0)));
+    for (const row of rows) {
+      const level = Number(row.proficiency_level || 0);
+      const hasActivity =
+        level > 0 ||
+        Number(row.correct_count || 0) > 0 ||
+        Number(row.incorrect_count || 0) > 0 ||
+        Boolean(row.last_reviewed_at) ||
+        (row.metadata &&
+          typeof row.metadata === 'object' &&
+          (row.metadata as Record<string, unknown>).last_practice_is_correct === false);
+      if (hasActivity) {
+        levels.push(level);
+      }
+    }
     if (rows.length < pageSize) return levels;
   }
 }
@@ -293,7 +305,7 @@ function summarizeProficiencyLevels(levels: number[]): LearningProficiencyDistri
   };
 
   for (const level of levels) {
-    if (level === 1) distribution.learning += 1;
+    if (level <= 1) distribution.learning += 1;
     else if (level <= 3) distribution.familiar += 1;
     else if (level === 4) distribution.almostMastered += 1;
     else if (level >= 5) distribution.mastered += 1;

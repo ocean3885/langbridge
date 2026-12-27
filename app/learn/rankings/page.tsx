@@ -60,7 +60,7 @@ export default async function LearnRankingsPage() {
 
   return (
     <main className="mx-auto max-w-7xl px-0 pb-10 text-[#171717] dark:text-zinc-100 lg:px-2">
-      <div className="grid min-h-[calc(100vh-140px)] gap-0 overflow-hidden rounded-none border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950 lg:grid-cols-[238px_1fr] lg:rounded-xl lg:border">
+      <div className="grid min-h-[calc(100vh-140px)] gap-0 overflow-x-clip rounded-none border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950 lg:grid-cols-[238px_1fr] lg:rounded-xl lg:border">
         <ProgressSidebar language={lang} activeIndex={5} />
         <ProgressMobileMenu language={lang} activeIndex={5} />
 

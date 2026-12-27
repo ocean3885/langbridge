@@ -137,3 +137,45 @@ export function summarizeReviewSessionOutcomes(
     longestNextIntervalDays,
   };
 }
+
+export function getReviewCountOptions(maxCount: number): number[] {
+  const safeMax = Math.max(0, Math.floor(maxCount));
+  if (safeMax === 0) return [];
+  return [...new Set([Math.min(5, safeMax), 10, 20, safeMax])]
+    .filter((option) => option > 0 && option <= safeMax)
+    .sort((a, b) => a - b);
+}
+
+export function resolveReviewCountSelection(params: {
+  preferred: number | 'all';
+  eligibleCount: number;
+  modeTotalCount: number;
+}): number | 'all' {
+  const maxCount = Math.min(REVIEW_MAX_COUNT, Math.max(0, Math.floor(params.eligibleCount)));
+  if (maxCount <= 0) return 0;
+
+  const showAll = params.modeTotalCount <= maxCount;
+  const visibleOptions = getReviewCountOptions(maxCount).filter((option) =>
+    showAll ? option < maxCount : option <= maxCount,
+  );
+
+  const preferred = params.preferred;
+  if (preferred === 'all') {
+    return showAll ? 'all' : maxCount;
+  }
+
+  if (visibleOptions.includes(preferred)) {
+    return preferred;
+  }
+
+  if (showAll && preferred >= maxCount) {
+    return 'all';
+  }
+
+  const largestFitting = [...visibleOptions].reverse().find((option) => option <= preferred);
+  if (largestFitting !== undefined) {
+    return largestFitting;
+  }
+
+  return showAll ? 'all' : (visibleOptions[0] ?? maxCount);
+}
