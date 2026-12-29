@@ -4,7 +4,8 @@ import { useState, useEffect, useRef } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowDown, ArrowLeft, ArrowUp, Book, Check, CheckCircle2, CheckSquare, Copy, Edit2, ExternalLink, Filter, GripVertical, ImageIcon, Layout, Loader2, MessageCircle, RotateCcw, Save, Search, Sparkles, Square, Tag, Trash2, UploadCloud, Volume2, X } from 'lucide-react';
+import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Book, Check, CheckCircle2, CheckSquare, Copy, Edit2, ExternalLink, EyeOff, Filter, Globe, GripVertical, ImageIcon, Layout, Loader2, MessageCircle, RotateCcw, Save, Search, ShieldCheck, Sparkles, Square, Tag, Trash2, UploadCloud, Volume2, X } from 'lucide-react';
+import { evaluateBundlePublishChecklist } from '@/lib/admin/bundle-postprocess';
 import { bundleLevelOptions, getBundleLevelDisplay } from '@/lib/bundle-level';
 import { formatDate, getPublicUrl } from '@/lib/utils';
 import { updateBundle, deleteBundle, listCategories, listBundleTypes, updateBundleItemImage, deleteBundleItemsBulk, updateBundleItemsOrder, regenerateBundleItemSentenceTTS } from '@/lib/supabase/services/bundles';
@@ -12,7 +13,21 @@ import { deleteFileFromPublicUrl, uploadThumbnail } from '@/lib/supabase/service
 import { compressImageForUpload } from '@/lib/image-compression';
 import { defaultAdminTtsOptions } from '@/lib/admin-tts-options';
 import TTSSettingsFields from '@/components/admin/TTSSettingsFields';
+import AutoVerifyWizard from '../../words/AutoVerifyWizard';
+import { useAutoVerification } from '../../words/hooks/useAutoVerification';
+import type { AutoVerifyModelProvider } from '../../words/hooks/useAutoVerification';
+import type { Word } from '../../words/words.types';
 import BundleImageMapper from './BundleImageMapper';
+
+const AUTO_VERIFY_MODEL_OPTIONS: {
+  id: AutoVerifyModelProvider;
+  name: string;
+  description: string;
+}[] = [
+  { id: 'chatgpt', name: 'ChatGPT', description: 'OpenAI API 모델로 정밀 검수' },
+  { id: 'gemini', name: 'Gemini', description: 'Google 모델로 빠른 검수' },
+  { id: 'deepseek', name: 'DeepSeek', description: '기본 생성 모델로 검수' },
+];
 
 const BASIC_EXCLUDED_LEMMAS = new Set([
   'yo', 'tú', 'tu', 'él', 'el', 'ella', 'ello', 'ellos', 'ellas', 'usted', 'ustedes',
@@ -29,12 +44,14 @@ export default function BundleDetail({
   items, 
   words = [],
   initialStudyWordIds = [],
+  otherBundleStudyCounts = {},
   blogPosts = []
 }: { 
   bundle: any; 
   items: any[]; 
   words?: any[];
   initialStudyWordIds?: number[];
+  otherBundleStudyCounts?: Record<number, number>;
   blogPosts?: { slug: string; title: string; status: string }[];
 }) {
   const router = useRouter();
@@ -81,7 +98,14 @@ export default function BundleDetail({
   const [itemMappings, setItemMappings] = useState<{ [key: string]: string | null }>(
     items.reduce((acc, item) => ({ ...acc, [item.id]: item.image_url || null }), {})
   );
-  const sortedWords = [...words].sort((a, b) =>
+  const [bundleWords, setBundleWords] = useState<Word[]>(words as Word[]);
+  const autoVerification = useAutoVerification({ words: bundleWords, setWords: setBundleWords });
+  const unverifiedWords = bundleWords.filter((w) => !w.is_verified);
+  const [isAutoVerifyModalOpen, setIsAutoVerifyModalOpen] = useState(false);
+  const [autoVerifyModelProvider, setAutoVerifyModelProvider] = useState<AutoVerifyModelProvider>('chatgpt');
+  const [isTogglingPublish, setIsTogglingPublish] = useState(false);
+
+  const sortedWords = [...bundleWords].sort((a, b) =>
     String(a.word || '').localeCompare(String(b.word || ''), 'es', { sensitivity: 'base' })
   );
 
@@ -90,8 +114,51 @@ export default function BundleDetail({
   const [isEditingStudyWords, setIsEditingStudyWords] = useState(false);
   const [selectedWordIds, setSelectedWordIds] = useState<Set<number>>(() => new Set(initialStudyWordIds || []));
   const [isSavingStudyWords, setIsSavingStudyWords] = useState(false);
-  const [wordFilter, setWordFilter] = useState<'all' | 'selected' | 'unselected'>('all');
+  const [isRecommendingStudyWords, setIsRecommendingStudyWords] = useState(false);
+  const [recommendModelProvider, setRecommendModelProvider] = useState<AutoVerifyModelProvider>('chatgpt');
+  const [recommendedReasons, setRecommendedReasons] = useState<Record<number, string>>({});
+  const [wordFilter, setWordFilter] = useState<'all' | 'selected' | 'unselected' | 'unverified'>('all');
   const [wordSearch, setWordSearch] = useState('');
+
+  const publishChecklist = evaluateBundlePublishChecklist({
+    hasImage: Boolean(bundle.image_url || bundle.thumbnail_url),
+    unverifiedWordCount: unverifiedWords.length,
+    studyWordCount: studyWordIds.length,
+    totalWordCount: bundleWords.length,
+  });
+
+  const scrollToWordsSection = (nextFilter?: 'all' | 'selected' | 'unselected' | 'unverified') => {
+    if (nextFilter) {
+      setWordFilter(nextFilter);
+    }
+    const element = document.getElementById('bundle-words-section');
+    element?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleTogglePublish = async () => {
+    const nextPublished = !bundle.is_published;
+    if (nextPublished && !publishChecklist.allReady) {
+      const ok = confirm(
+        `아직 완료되지 않은 항목이 있습니다:\n- ${publishChecklist.pendingLabels.join('\n- ')}\n\n그래도 공개 발행할까요?`
+      );
+      if (!ok) return;
+    } else if (!nextPublished) {
+      const ok = confirm('이 번들을 비공개로 전환할까요?');
+      if (!ok) return;
+    }
+
+    setIsTogglingPublish(true);
+    try {
+      const updated = await updateBundle(bundle.id, { is_published: nextPublished });
+      setBundle((prev: any) => ({ ...prev, ...updated, is_published: nextPublished }));
+      setEditForm((prev) => ({ ...prev, is_published: nextPublished }));
+      router.refresh();
+    } catch (err: any) {
+      alert(err?.message || '공개 상태 변경에 실패했습니다.');
+    } finally {
+      setIsTogglingPublish(false);
+    }
+  };
 
   const handleStartEditWords = () => {
     setSelectedWordIds(new Set(studyWordIds));
@@ -103,6 +170,7 @@ export default function BundleDetail({
   const handleCancelEditWords = () => {
     setSelectedWordIds(new Set(studyWordIds));
     setIsEditingStudyWords(false);
+    setRecommendedReasons({});
     setWordFilter('all');
     setWordSearch('');
   };
@@ -120,7 +188,7 @@ export default function BundleDetail({
   };
 
   const handleSelectAllWords = () => {
-    setSelectedWordIds(new Set(words.map((w: any) => w.id)));
+    setSelectedWordIds(new Set(bundleWords.map((w) => w.id)));
   };
 
   const handleDeselectAllWords = () => {
@@ -130,7 +198,7 @@ export default function BundleDetail({
   const handleExcludeBasicWords = () => {
     setSelectedWordIds((prev) => {
       const next = new Set(prev);
-      for (const w of words) {
+      for (const w of bundleWords) {
         const normalized = String(w.word || '').trim().toLowerCase();
         if (BASIC_EXCLUDED_LEMMAS.has(normalized)) {
           next.delete(w.id);
@@ -138,6 +206,42 @@ export default function BundleDetail({
       }
       return next;
     });
+  };
+
+  const handleRecommendStudyWords = async () => {
+    if (bundleWords.length === 0) return;
+    setIsEditingStudyWords(true);
+    setWordFilter('all');
+    setWordSearch('');
+    setIsRecommendingStudyWords(true);
+    try {
+      const response = await fetch(`/api/admin/bundles/${bundle.id}/recommend-study-words`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ modelProvider: recommendModelProvider }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || 'AI 핵심 단어 추천에 실패했습니다.');
+      }
+
+      const recommendedIds = Array.isArray(data.recommendedWordIds)
+        ? data.recommendedWordIds.map((id: unknown) => Number(id)).filter((id: number) => Number.isInteger(id) && id > 0)
+        : [];
+      const trimmedCount = Number(data.trimmedCount) || 0;
+      setSelectedWordIds(new Set(recommendedIds));
+      setRecommendedReasons(data.reasons && typeof data.reasons === 'object' ? data.reasons : {});
+      alert(
+        trimmedCount > 0
+          ? `AI가 ${recommendedIds.length}개 단어를 추천했습니다 (타 번들 사용 많은 ${trimmedCount}개 자동 제외). 확인 후 저장해 주세요.`
+          : `AI가 ${recommendedIds.length}개 단어를 추천했습니다. 확인 후 저장해 주세요.`
+      );
+    } catch (err: any) {
+      console.error('Error recommending study words:', err);
+      alert(err?.message || 'AI 핵심 단어 추천 중 오류가 발생했습니다.');
+    } finally {
+      setIsRecommendingStudyWords(false);
+    }
   };
 
   const handleSaveStudyWords = async () => {
@@ -157,6 +261,7 @@ export default function BundleDetail({
       const data = await response.json();
       setStudyWordIds(data.selectedWordIds || Array.from(selectedWordIds));
       setIsEditingStudyWords(false);
+      setRecommendedReasons({});
       router.refresh();
       alert('학습 대상 단어가 성공적으로 저장되었습니다.');
     } catch (err: any) {
@@ -179,6 +284,7 @@ export default function BundleDetail({
     const isSelected = activeWordIds.has(w.id);
     if (wordFilter === 'selected' && !isSelected) return false;
     if (wordFilter === 'unselected' && isSelected) return false;
+    if (wordFilter === 'unverified' && w.is_verified === true) return false;
     return true;
   });
 
@@ -713,6 +819,100 @@ ${sentenceLines}
             >
               {isDeleting ? <Loader2 className="w-5 h-5 animate-spin" /> : <Trash2 className="w-5 h-5" />}
             </button>
+          </div>
+        </div>
+
+        {/* Publish Readiness Checklist Bar */}
+        <div className="rounded-2xl border border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900 px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsEditing(true)}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold transition ${
+                publishChecklist.imageReady
+                  ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300'
+              }`}
+            >
+              {publishChecklist.imageReady ? (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              ) : (
+                <AlertCircle className="w-3.5 h-3.5" />
+              )}
+              대표 이미지 {publishChecklist.imageReady ? '완료' : '미등록'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => scrollToWordsSection(unverifiedWords.length > 0 ? 'unverified' : 'all')}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold transition ${
+                publishChecklist.wordsVerified
+                  ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300'
+              }`}
+            >
+              {publishChecklist.wordsVerified ? (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              ) : (
+                <AlertCircle className="w-3.5 h-3.5" />
+              )}
+              {publishChecklist.wordsVerified ? '전원 검수 완료' : `미검수 단어 ${unverifiedWords.length}개`}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => scrollToWordsSection('all')}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold transition ${
+                publishChecklist.studyWordsSelected
+                  ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300'
+              }`}
+            >
+              {publishChecklist.studyWordsSelected ? (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              ) : (
+                <AlertCircle className="w-3.5 h-3.5" />
+              )}
+              {bundleWords.length === 0
+                ? '연결 단어 없음'
+                : studyWordIds.length > 0
+                  ? `학습 단어 ${studyWordIds.length}개`
+                  : '학습 단어 미선별'}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {bundle.is_published ? (
+              <>
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-950/80 px-2.5 py-1 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                  <Globe className="w-3.5 h-3.5" />
+                  공개 중
+                </span>
+                <button
+                  type="button"
+                  onClick={handleTogglePublish}
+                  disabled={isTogglingPublish}
+                  className="inline-flex items-center gap-1 rounded-xl border border-gray-200 dark:border-gray-700 px-3 py-1.5 text-xs font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition disabled:opacity-50"
+                >
+                  {isTogglingPublish ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  비공개 전환
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={handleTogglePublish}
+                disabled={isTogglingPublish}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold text-white shadow-sm transition disabled:opacity-50 ${
+                  publishChecklist.allReady
+                    ? 'bg-emerald-600 hover:bg-emerald-500'
+                    : 'bg-gray-700 hover:bg-gray-600 dark:bg-gray-600 dark:hover:bg-gray-500'
+                }`}
+              >
+                {isTogglingPublish ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}
+                공개 발행
+              </button>
+            )}
           </div>
         </div>
 
@@ -1488,10 +1688,10 @@ ${sentenceLines}
         )}
 
         {/* Key Vocabulary / Study Words Section */}
-        <div className="space-y-4">
+        <div id="bundle-words-section" className="space-y-4 scroll-mt-24">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-xl font-bold text-gray-800 dark:text-white flex items-center gap-2">
                   <Book className="w-5 h-5 text-purple-500" />
                   학습 대상 단어 관리
@@ -1499,26 +1699,49 @@ ${sentenceLines}
                 {studyWordIds.length > 0 ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-950/80 px-2.5 py-0.5 text-xs font-bold text-emerald-800 dark:text-emerald-300">
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    학습 대상 {studyWordIds.length}개 / 후보 {words.length}개
+                    학습 대상 {studyWordIds.length}개 / 후보 {bundleWords.length}개
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 dark:bg-amber-950/80 px-2.5 py-0.5 text-xs font-bold text-amber-800 dark:text-amber-300">
-                    미선별 (전체 {words.length}개 출제 중)
+                    미선별 (전체 {bundleWords.length}개 출제 중)
                   </span>
+                )}
+                {bundleWords.length > 0 && (
+                  unverifiedWords.length > 0 ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 dark:bg-amber-950/80 px-2.5 py-0.5 text-xs font-bold text-amber-800 dark:text-amber-300">
+                      <AlertCircle className="w-3.5 h-3.5" />
+                      미검수 {unverifiedWords.length}개
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-950/80 px-2.5 py-0.5 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      전원 검수 완료
+                    </span>
+                  )
                 )}
               </div>
               <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                번들 문장에 연결된 단어 중 실제 프랙티스(퀴즈/플래시카드/스펠링)에 출제할 핵심 단어군을 선별합니다.
+                번들 문장에 연결된 단어의 검수와 실제 프랙티스(퀴즈/플래시카드/스펠링) 출제용 핵심 단어 선별을 한곳에서 진행합니다.
               </p>
             </div>
 
-            <div className="flex items-center gap-2 self-end sm:self-auto">
+            <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto">
+              {unverifiedWords.length > 0 && !isEditingStudyWords && (
+                <button
+                  type="button"
+                  onClick={() => setIsAutoVerifyModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-blue-600 text-white shadow-sm hover:bg-blue-500 transition"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  미검수 AI 검수 ({unverifiedWords.length})
+                </button>
+              )}
               {isEditingStudyWords ? (
                 <>
                   <button
                     type="button"
                     onClick={handleCancelEditWords}
-                    disabled={isSavingStudyWords}
+                    disabled={isSavingStudyWords || isRecommendingStudyWords}
                     className="px-3.5 py-2 text-xs font-bold rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 transition"
                   >
                     취소
@@ -1526,7 +1749,7 @@ ${sentenceLines}
                   <button
                     type="button"
                     onClick={handleSaveStudyWords}
-                    disabled={isSavingStudyWords}
+                    disabled={isSavingStudyWords || isRecommendingStudyWords}
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 text-white shadow-sm hover:bg-emerald-500 transition disabled:opacity-50"
                   >
                     {isSavingStudyWords ? (
@@ -1543,14 +1766,31 @@ ${sentenceLines}
                   </button>
                 </>
               ) : (
-                <button
-                  type="button"
-                  onClick={handleStartEditWords}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-purple-600 text-white shadow-sm hover:bg-purple-500 transition"
-                >
-                  <Edit2 className="w-3.5 h-3.5" />
-                  학습 단어 편집
-                </button>
+                <>
+                  {bundleWords.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRecommendStudyWords()}
+                      disabled={isRecommendingStudyWords}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border border-purple-200 dark:border-purple-800 bg-white dark:bg-gray-900 text-purple-700 dark:text-purple-300 hover:bg-purple-50 dark:hover:bg-purple-950/30 transition disabled:opacity-50"
+                    >
+                      {isRecommendingStudyWords ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
+                      AI 핵심 단어 추천
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleStartEditWords}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-purple-600 text-white shadow-sm hover:bg-purple-500 transition"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                    학습 단어 편집
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -1560,16 +1800,44 @@ ${sentenceLines}
             <div className="rounded-2xl border border-purple-200 dark:border-purple-900/60 bg-purple-50/50 dark:bg-purple-950/20 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <span className="text-sm font-bold text-purple-950 dark:text-purple-200">
-                  학습 단어로 등록할 단어를 클릭하거나 체크하세요 ({selectedWordIds.size} / {words.length}개 선택됨)
+                  학습 단어로 등록할 단어를 클릭하거나 체크하세요 ({selectedWordIds.size} / {bundleWords.length}개 선택됨)
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={recommendModelProvider}
+                    onChange={(e) => setRecommendModelProvider(e.target.value as AutoVerifyModelProvider)}
+                    disabled={isRecommendingStudyWords}
+                    className="px-2.5 py-1.5 rounded-lg border border-purple-200 dark:border-purple-800 bg-white dark:bg-gray-800 text-xs font-semibold text-gray-700 dark:text-gray-200"
+                    aria-label="추천 모델 선택"
+                  >
+                    {AUTO_VERIFY_MODEL_OPTIONS.map((option) => (
+                      <option key={option.id} value={option.id}>{option.name}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void handleRecommendStudyWords()}
+                    disabled={isRecommendingStudyWords || bundleWords.length === 0}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-600 text-white text-xs font-bold hover:bg-purple-500 transition disabled:opacity-50"
+                  >
+                    {isRecommendingStudyWords ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        추천 분석 중...
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-3.5 h-3.5" />
+                        AI 핵심 단어 추천
+                      </>
+                    )}
+                  </button>
                   <button
                     type="button"
                     onClick={handleExcludeBasicWords}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-purple-200 dark:border-purple-800 bg-white dark:bg-gray-800 text-xs font-bold text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/40 transition"
                     title="el, la, de, yo, sí 등 극초급 기능어 자동 제외"
                   >
-                    <Sparkles className="w-3.5 h-3.5 text-purple-500" />
                     기본어 자동 제외
                   </button>
                   <button
@@ -1594,7 +1862,7 @@ ${sentenceLines}
           {/* Search & Filter Bar */}
           {sortedWords.length > 0 && (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-1 rounded-xl bg-gray-100 dark:bg-gray-800 p-1 text-xs font-bold text-gray-600 dark:text-gray-300">
+              <div className="flex flex-wrap items-center gap-1 rounded-xl bg-gray-100 dark:bg-gray-800 p-1 text-xs font-bold text-gray-600 dark:text-gray-300">
                 <button
                   type="button"
                   onClick={() => setWordFilter('all')}
@@ -1628,6 +1896,17 @@ ${sentenceLines}
                 >
                   미선택 ({sortedWords.length - (isEditingStudyWords ? selectedWordIds.size : studyWordIds.length)})
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setWordFilter('unverified')}
+                  className={`px-3 py-1.5 rounded-lg transition ${
+                    wordFilter === 'unverified'
+                      ? 'bg-white dark:bg-gray-900 text-amber-700 dark:text-amber-400 shadow-sm'
+                      : 'hover:text-amber-600 dark:hover:text-amber-400'
+                  }`}
+                >
+                  미검수 ({unverifiedWords.length})
+                </button>
               </div>
 
               <div className="relative max-w-xs w-full">
@@ -1657,6 +1936,8 @@ ${sentenceLines}
                 const isSelected = isEditingStudyWords
                   ? selectedWordIds.has(w.id)
                   : studyWordIds.includes(w.id);
+                const otherCount = otherBundleStudyCounts[w.id] || 0;
+                const recommendReason = isEditingStudyWords ? recommendedReasons[w.id] : undefined;
 
                 return (
                   <div
@@ -1676,7 +1957,7 @@ ${sentenceLines}
                         : 'border-gray-100 dark:border-gray-800/80 opacity-80'
                     }`}
                   >
-                    <div className="flex justify-between items-start mb-2 sm:mb-3">
+                    <div className="flex justify-between items-start gap-2 mb-2 sm:mb-3">
                       <div className="flex items-center gap-2 min-w-0">
                         {isEditingStudyWords && (
                           <span className="shrink-0 text-emerald-600 dark:text-emerald-400">
@@ -1699,7 +1980,12 @@ ${sentenceLines}
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0">
+                        {!w.is_verified && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                            미검수
+                          </span>
+                        )}
                         {!isEditingStudyWords && (
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                             isSelected
@@ -1709,6 +1995,16 @@ ${sentenceLines}
                             {isSelected ? '✓ 학습 대상' : '후보'}
                           </span>
                         )}
+                        <Link
+                          href={`/admin/words/${w.id}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="p-1.5 bg-gray-50 dark:bg-gray-800 text-gray-400 dark:text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-700 dark:hover:text-gray-200 rounded-lg transition-colors"
+                          title="단어 상세 열기"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </Link>
                         {w.audio_url && (
                           <button 
                             type="button"
@@ -1726,6 +2022,26 @@ ${sentenceLines}
                       </div>
                     </div>
 
+                    <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                      {otherCount > 0 && (
+                        <span
+                          className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            otherCount >= 3
+                              ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                              : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400'
+                          }`}
+                        >
+                          타 번들 {otherCount}곳
+                        </span>
+                      )}
+                      {recommendReason && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-purple-50 text-purple-700 dark:bg-purple-950/50 dark:text-purple-300 px-2 py-0.5 text-[10px] font-bold">
+                          <Sparkles className="w-3 h-3" />
+                          {recommendReason}
+                        </span>
+                      )}
+                    </div>
+
                     <div className="mt-auto pt-2 border-t border-gray-50 dark:border-gray-800/50">
                       <p className="text-sm text-gray-700 dark:text-gray-300 font-semibold">{getMeaningDisplay(w.meaning_ko)}</p>
                       {w.meaning_en && (
@@ -1739,6 +2055,103 @@ ${sentenceLines}
           )}
         </div>
       </div>
+
+      {isAutoVerifyModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-gray-100 bg-white p-5 shadow-xl dark:border-gray-800 dark:bg-gray-900">
+            <div className="mb-4">
+              <h3 className="text-lg font-bold text-gray-900 dark:text-white">번들 미검수 단어 AI 검수</h3>
+              <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                이 번들의 미검수 단어 {unverifiedWords.length}개 중 최대 {Math.min(autoVerification.batchSize, unverifiedWords.length)}개를 스캔합니다.
+              </p>
+            </div>
+
+            <div className="mb-4 flex items-center justify-between gap-2 rounded-xl bg-gray-50 p-2.5 dark:bg-gray-800/60">
+              <span className="text-xs font-bold text-gray-600 dark:text-gray-300">한 번에 스캔할 개수</span>
+              <div className="flex items-center gap-1.5">
+                {[5, 10].map((size) => (
+                  <button
+                    key={size}
+                    type="button"
+                    onClick={() => autoVerification.setBatchSize(size)}
+                    className={`rounded-lg px-3 py-1 text-xs font-bold transition ${
+                      autoVerification.batchSize === size
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-white text-gray-600 hover:bg-gray-100 dark:bg-gray-900 dark:text-gray-300'
+                    }`}
+                  >
+                    {size}개
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {AUTO_VERIFY_MODEL_OPTIONS.map((option) => (
+                <label
+                  key={option.id}
+                  className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${
+                    autoVerifyModelProvider === option.id
+                      ? 'border-blue-300 bg-blue-50 dark:border-blue-800 dark:bg-blue-950/30'
+                      : 'border-gray-200 bg-white hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:hover:bg-gray-800'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="bundle-auto-verify-model-provider"
+                    value={option.id}
+                    checked={autoVerifyModelProvider === option.id}
+                    onChange={() => setAutoVerifyModelProvider(option.id)}
+                    className="mt-1 h-4 w-4 border-gray-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>
+                    <span className="block text-sm font-bold text-gray-900 dark:text-gray-100">{option.name}</span>
+                    <span className="block text-xs text-gray-500 dark:text-gray-400">{option.description}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsAutoVerifyModalOpen(false)}
+                disabled={autoVerification.isScanning}
+                className="rounded-xl border border-gray-200 px-4 py-2 text-sm font-semibold text-gray-700 transition hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsAutoVerifyModalOpen(false);
+                  void autoVerification.start(autoVerifyModelProvider);
+                }}
+                disabled={unverifiedWords.length === 0 || autoVerification.isScanning}
+                className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
+              >
+                검수 시작
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {autoVerification.isOpen && (
+        <AutoVerifyWizard
+          isOpen={autoVerification.isOpen}
+          onClose={() => {
+            autoVerification.setIsOpen(false);
+            router.refresh();
+          }}
+          isScanning={autoVerification.isScanning}
+          results={autoVerification.results}
+          currentWizardIndex={autoVerification.currentIndex}
+          setCurrentWizardIndex={autoVerification.setCurrentIndex}
+          handleWizardAction={autoVerification.applyAction}
+          loading={autoVerification.isSaving}
+        />
+      )}
     </div>
   );
 }

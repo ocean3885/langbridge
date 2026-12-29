@@ -2,6 +2,7 @@
 
 import { getAppUserFromServer } from '@/lib/auth/app-user';
 import { isSuperAdmin } from '@/lib/auth/super-admin';
+import type { VocabWordEntry } from '@/lib/admin/bundle-vocab-coverage';
 import { createAdminClient } from '../admin';
 
 export type BundleGenerationDraftStatus = 'pending' | 'ready' | 'converted' | 'archived';
@@ -331,4 +332,134 @@ export async function markBundleGenerationDraftConverted(draftId: string, bundle
     .eq('id', draftId);
 
   if (error) throw new Error(`등록 대기 번들 완료 처리 실패: ${error.message}`);
+}
+
+export async function listBundleGenerationVocabSummary(
+  langCode = 'es'
+): Promise<VocabWordEntry[]> {
+  await assertAdmin();
+  const supabase = createAdminClient();
+  const pageSize = 1000;
+
+  const aggregatedWords: VocabWordEntry[] = [];
+  let useFallbackQuery = false;
+
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from('words')
+      .select('id, word, pos, difficulty, word_sentence_map(count)')
+      .eq('lang_code', langCode)
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+
+    if (error) {
+      if (from === 0) {
+        useFallbackQuery = true;
+        break;
+      }
+      throw new Error(`단어 목록 조회 실패: ${error.message}`);
+    }
+
+    const rows = (data || []) as Array<{
+      id: number | string;
+      word: string;
+      pos: unknown;
+      difficulty: number | null;
+      word_sentence_map?: Array<{ count?: number | string }> | null;
+    }>;
+
+    for (const row of rows) {
+      const id = Number(row.id);
+      const word = String(row.word || '').trim();
+      if (!Number.isInteger(id) || id <= 0 || !word) continue;
+      const rawCount = Array.isArray(row.word_sentence_map)
+        ? Number(row.word_sentence_map[0]?.count ?? 0)
+        : 0;
+      aggregatedWords.push({
+        id,
+        word,
+        pos: Array.isArray(row.pos) ? row.pos.map((item) => String(item)) : [],
+        difficulty: typeof row.difficulty === 'number' ? row.difficulty : null,
+        sentenceCount: Number.isFinite(rawCount) ? rawCount : 0,
+      });
+    }
+
+    if (rows.length < pageSize) break;
+  }
+
+  if (!useFallbackQuery) {
+    return aggregatedWords;
+  }
+
+  const rawWords: Array<{
+    id: number | string;
+    word: string;
+    pos: unknown;
+    difficulty: number | null;
+  }> = [];
+
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from('words')
+      .select('id, word, pos, difficulty')
+      .eq('lang_code', langCode)
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+
+    if (error) {
+      throw new Error(`단어 목록 조회 실패: ${error.message}`);
+    }
+
+    const rows = data || [];
+    rawWords.push(...rows);
+    if (rows.length < pageSize) break;
+  }
+
+  if (rawWords.length === 0) {
+    return [];
+  }
+
+  const sentenceIdsByWordId = new Map<number, Set<number | string>>();
+
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from('word_sentence_map')
+      .select('word_id, sentence_id')
+      .range(from, from + pageSize - 1);
+
+    if (error) {
+      throw new Error(`단어-문장 연결 조회 실패: ${error.message}`);
+    }
+
+    const rows = data || [];
+    for (const row of rows as Array<{ word_id: number | string; sentence_id: number | string }>) {
+      const wordId = Number(row.word_id);
+      if (!Number.isInteger(wordId) || row.sentence_id === null || row.sentence_id === undefined) {
+        continue;
+      }
+      let set = sentenceIdsByWordId.get(wordId);
+      if (!set) {
+        set = new Set<number | string>();
+        sentenceIdsByWordId.set(wordId, set);
+      }
+      set.add(row.sentence_id);
+    }
+
+    if (rows.length < pageSize) break;
+  }
+
+  return rawWords
+    .map((row) => {
+      const id = Number(row.id);
+      const word = String(row.word || '').trim();
+      if (!Number.isInteger(id) || id <= 0 || !word) return null;
+      return {
+        id,
+        word,
+        pos: Array.isArray(row.pos) ? row.pos.map((item) => String(item)) : [],
+        difficulty: typeof row.difficulty === 'number' ? row.difficulty : null,
+        sentenceCount: sentenceIdsByWordId.get(id)?.size ?? 0,
+      } satisfies VocabWordEntry;
+    })
+    .filter((entry): entry is VocabWordEntry => entry !== null);
 }

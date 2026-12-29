@@ -1218,6 +1218,60 @@ export async function updateBundleStudyWords(bundleId: string, wordIds: number[]
   return true;
 }
 
+export async function getWordStudyUsageCountsInOtherBundles(
+  bundleId: string,
+  wordIds: number[]
+): Promise<Record<number, number>> {
+  const uniqueWordIds = Array.from(
+    new Set(wordIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))
+  );
+
+  if (uniqueWordIds.length === 0) {
+    return {};
+  }
+
+  const supabase = createAdminClient();
+  const pageSize = 1000;
+  const bundleIdsByWordId = new Map<number, Set<string>>();
+
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from('bundle_words')
+      .select('word_id, bundle_id')
+      .in('word_id', uniqueWordIds)
+      .neq('bundle_id', bundleId)
+      .range(from, from + pageSize - 1);
+
+    if (error) {
+      console.error('Error fetching word usage counts in other bundles:', error);
+      throw error;
+    }
+
+    const rows = data || [];
+    for (const row of rows as Array<{ word_id: number | string; bundle_id: string }>) {
+      const wordId = Number(row.word_id);
+      if (!Number.isInteger(wordId) || !row.bundle_id) continue;
+      let bundleSet = bundleIdsByWordId.get(wordId);
+      if (!bundleSet) {
+        bundleSet = new Set<string>();
+        bundleIdsByWordId.set(wordId, bundleSet);
+      }
+      bundleSet.add(row.bundle_id);
+    }
+
+    if (rows.length < pageSize) {
+      break;
+    }
+  }
+
+  const counts: Record<number, number> = {};
+  for (const [wordId, bundleSet] of bundleIdsByWordId.entries()) {
+    counts[wordId] = bundleSet.size;
+  }
+
+  return counts;
+}
+
 export interface RecommendedNextBundle {
   id: string;
   title: string;

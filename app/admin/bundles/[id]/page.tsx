@@ -1,7 +1,13 @@
 import { redirect, notFound } from 'next/navigation';
 import { getAppUserFromServer, getDisplayLanguage } from '@/lib/auth/app-user';
 import { isSuperAdmin } from '@/lib/auth/super-admin';
-import { getBundle, listBundleItems, getBundleWords, getBundleStudyWordIds } from '@/lib/supabase/services/bundles';
+import {
+  getBundle,
+  listBundleItems,
+  getBundleWords,
+  getBundleStudyWordIds,
+  getWordStudyUsageCountsInOtherBundles,
+} from '@/lib/supabase/services/bundles';
 import { getAdminBlogPosts } from '@/lib/supabase/services/blog';
 import AdminSidebar from '../../AdminSidebar';
 import BundleDetail from './BundleDetail';
@@ -33,6 +39,10 @@ export default async function BundleDetailPage({ params }: { params: Promise<{ i
     getBundleStudyWordIds(id),
     getAdminBlogPosts(),
   ]);
+  const otherBundleStudyCounts = await getWordStudyUsageCountsInOtherBundles(
+    id,
+    words.map((word: any) => Number(word.id)).filter((wordId: number) => Number.isInteger(wordId) && wordId > 0)
+  );
   
   return (
     <>
@@ -42,6 +52,7 @@ export default async function BundleDetailPage({ params }: { params: Promise<{ i
         items={items}
         words={words}
         initialStudyWordIds={studyWordIds}
+        otherBundleStudyCounts={otherBundleStudyCounts}
         blogPosts={blogPosts}
       />
     </>

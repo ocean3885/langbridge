@@ -34,6 +34,19 @@ import {
   saveBundleGenerationPrompt,
   updateBundleGenerationDraft,
 } from '@/lib/supabase/services/bundle-generation-drafts';
+import {
+  DEFAULT_OVERUSED_LIMIT,
+  DEFAULT_UNDERUSED_LIMIT,
+  VOCAB_LEVEL_BAND_OPTIONS,
+  type VocabLevelBand,
+  type VocabWordEntry,
+  analyzeDraftVocabularyCoverage,
+  buildVocabularyGuidanceSuffix,
+  filterUnderusedWords,
+  selectOverusedWordPool,
+  selectUnderusedWordPool,
+  upsertVocabularyGuidanceInPrompt,
+} from '@/lib/admin/bundle-vocab-coverage';
 
 type Category = {
   id: string;
@@ -142,14 +155,36 @@ function isLikelyClosingQuote(input: string, quoteIndex: number) {
 function buildSourceJson(
   category: Category | undefined,
   registeredBundles: RegisteredBundleSource[],
-  pendingDrafts: BundleGenerationDraft[]
+  pendingDrafts: BundleGenerationDraft[],
+  options?: {
+    underusedWords?: VocabWordEntry[];
+    overusedWords?: VocabWordEntry[];
+  }
 ) {
+  const underusedList = options?.underusedWords?.map(entry => entry.word.trim()).filter(Boolean) || [];
+  const underusedSet = new Set(underusedList.map(word => word.toLowerCase()));
+  const overusedList = options?.overusedWords
+    ? options.overusedWords
+        .map(entry => entry.word.trim())
+        .filter(word => word && !underusedSet.has(word.toLowerCase()))
+    : [];
+
   return {
     category: {
       id: category?.id || '',
       name: category?.name || '',
       name_en: category?.name_en || '',
     },
+    ...(underusedList.length > 0
+      ? {
+          underusedWords: underusedList.join(', '),
+        }
+      : {}),
+    ...(overusedList.length > 0
+      ? {
+          overusedWords: overusedList.join(', '),
+        }
+      : {}),
     registeredBundles: registeredBundles.map(bundle => ({
       title_en: bundle.title_en || '',
       description_en: bundle.description_en || '',
@@ -206,6 +241,13 @@ Conversation bundle:
   ]
 }
 
+${buildVocabularyGuidanceSuffix({
+  includeUnderused: true,
+  includeOverused: true,
+  underusedCount: 1,
+  overusedCount: 1,
+})}
+
 Generate exactly one bundle and return only the selected standard or conversation JSON object.
 Do not wrap the result in a "bundles" array and do not include markdown code fences or explanations.`;
 }
@@ -214,10 +256,12 @@ export default function BundleItemsMaker({
   userId,
   categories,
   draftCounts,
+  vocabWords = [],
 }: {
   userId: string;
   categories: Category[];
   draftCounts: BundleGenerationDraftCount[];
+  vocabWords?: VocabWordEntry[];
 }) {
   const router = useRouter();
   const [selectedCategoryId, setSelectedCategoryId] = useState(categories[0]?.id || '');
@@ -236,8 +280,58 @@ export default function BundleItemsMaker({
   const [copied, setCopied] = useState<'source' | 'prompt' | null>(null);
   const [registeredPage, setRegisteredPage] = useState(1);
   const [expandedBundleIds, setExpandedBundleIds] = useState<Set<string>>(new Set());
+  const [includeUnderusedWords, setIncludeUnderusedWords] = useState(true);
+  const [includeOverusedWords, setIncludeOverusedWords] = useState(true);
+  const [vocabLevelBand, setVocabLevelBand] = useState<VocabLevelBand>('all');
+  const [underusedPoolPage, setUnderusedPoolPage] = useState(0);
 
   const selectedCategory = categories.find(category => category.id === selectedCategoryId);
+
+  const underusedStats = useMemo(() => {
+    const allUnderused = filterUnderusedWords(vocabWords, { levelBand: 'all' });
+    let oneSentenceCount = 0;
+    let twoSentenceCount = 0;
+    for (const entry of allUnderused) {
+      if (entry.sentenceCount === 1) oneSentenceCount += 1;
+      else if (entry.sentenceCount === 2) twoSentenceCount += 1;
+    }
+    return { oneSentenceCount, twoSentenceCount };
+  }, [vocabWords]);
+
+  const underusedSelection = useMemo(
+    () =>
+      selectUnderusedWordPool(vocabWords, {
+        levelBand: vocabLevelBand,
+        limit: DEFAULT_UNDERUSED_LIMIT,
+        page: underusedPoolPage,
+      }),
+    [vocabWords, vocabLevelBand, underusedPoolPage]
+  );
+
+  const overusedSelection = useMemo(
+    () =>
+      selectOverusedWordPool(vocabWords, {
+        levelBand: vocabLevelBand,
+        limit: DEFAULT_OVERUSED_LIMIT,
+      }),
+    [vocabWords, vocabLevelBand]
+  );
+
+  const vocabGuidanceSuffix = useMemo(
+    () =>
+      buildVocabularyGuidanceSuffix({
+        includeUnderused: includeUnderusedWords,
+        includeOverused: includeOverusedWords,
+        underusedCount: underusedSelection.pool.length,
+        overusedCount: overusedSelection.pool.length,
+      }),
+    [
+      includeUnderusedWords,
+      includeOverusedWords,
+      underusedSelection.pool.length,
+      overusedSelection.pool.length,
+    ]
+  );
 
   const loadCategoryData = async (categoryId: string) => {
     if (!categoryId) return;
@@ -300,12 +394,28 @@ export default function BundleItemsMaker({
 
   const copyText = async (type: 'source' | 'prompt') => {
     const value = type === 'source'
-      ? JSON.stringify(buildSourceJson(selectedCategory, registeredBundles, drafts), null, 2)
+      ? JSON.stringify(
+          buildSourceJson(selectedCategory, registeredBundles, drafts, {
+            ...(includeUnderusedWords && underusedSelection.pool.length > 0
+              ? { underusedWords: underusedSelection.pool }
+              : {}),
+            ...(includeOverusedWords && overusedSelection.pool.length > 0
+              ? { overusedWords: overusedSelection.pool }
+              : {}),
+          }),
+          null,
+          2
+        )
       : promptInput;
 
     await navigator.clipboard.writeText(value);
     setCopied(type);
     window.setTimeout(() => setCopied(null), 1400);
+  };
+
+  const insertVocabularyGuidance = () => {
+    if (!vocabGuidanceSuffix) return;
+    setPromptInput(current => upsertVocabularyGuidanceInPrompt(current, vocabGuidanceSuffix));
   };
 
   const savePrompt = async () => {
@@ -422,6 +532,67 @@ export default function BundleItemsMaker({
             </div>
           </div>
 
+          {vocabWords.length > 0 && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gray-100 bg-gray-50/80 px-4 py-3 text-xs dark:border-gray-800 dark:bg-gray-950/50">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <label className="inline-flex cursor-pointer items-center gap-2 font-bold text-gray-700 dark:text-gray-200">
+                  <input
+                    type="checkbox"
+                    checked={includeUnderusedWords}
+                    onChange={event => setIncludeUnderusedWords(event.target.checked)}
+                    className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  저빈도 단어 풀 포함 (1문장 우선 · {underusedSelection.pool.length}개)
+                </label>
+
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={vocabLevelBand}
+                    onChange={event => {
+                      setVocabLevelBand(event.target.value as VocabLevelBand);
+                      setUnderusedPoolPage(0);
+                    }}
+                    disabled={!includeUnderusedWords && !includeOverusedWords}
+                    className="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-semibold text-gray-700 disabled:opacity-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
+                    aria-label="어휘 난이도 선택"
+                  >
+                    {VOCAB_LEVEL_BAND_OPTIONS.map(option => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  {includeUnderusedWords && underusedSelection.totalPages > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setUnderusedPoolPage(page => (page + 1) % underusedSelection.totalPages)}
+                      className="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-bold text-blue-600 hover:bg-blue-50 dark:border-gray-700 dark:bg-gray-900 dark:text-blue-400"
+                    >
+                      다음 60개 ({underusedSelection.currentPage + 1}/{underusedSelection.totalPages})
+                    </button>
+                  )}
+                </div>
+
+                <label className="inline-flex cursor-pointer items-center gap-2 font-bold text-gray-700 dark:text-gray-200">
+                  <input
+                    type="checkbox"
+                    checked={includeOverusedWords}
+                    onChange={event => setIncludeOverusedWords(event.target.checked)}
+                    className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  다빈도 단어 회피 포함 (상위 {overusedSelection.pool.length}개)
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-gray-500 dark:text-gray-400">
+                <span>
+                  전체 {vocabWords.length.toLocaleString()}개 · 1문장 {underusedStats.oneSentenceCount.toLocaleString()}개 · 2문장 {underusedStats.twoSentenceCount.toLocaleString()}개
+                </span>
+              </div>
+            </div>
+          )}
+
           <div className="mt-5 grid gap-4 lg:grid-cols-[1fr_auto]">
             <textarea
               value={jsonInput}
@@ -451,7 +622,17 @@ export default function BundleItemsMaker({
                   </span>
                 )}
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                {vocabGuidanceSuffix && (
+                  <button
+                    type="button"
+                    onClick={insertVocabularyGuidance}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    어휘 가이드 삽입
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={resetPrompt}
@@ -493,6 +674,7 @@ export default function BundleItemsMaker({
                 <DraftCard
                   key={draft.id}
                   draft={draft}
+                  vocabWords={vocabWords}
                   existingSentences={new Set([
                     ...registeredBundles.flatMap(bundle => bundle.items),
                     ...drafts
@@ -596,11 +778,13 @@ export default function BundleItemsMaker({
 
 function DraftCard({
   draft,
+  vocabWords,
   existingSentences,
   onRefresh,
   onStart,
 }: {
   draft: BundleGenerationDraft;
+  vocabWords: VocabWordEntry[];
   existingSentences: Set<string>;
   onRefresh: () => Promise<void>;
   onStart: () => void;
@@ -613,6 +797,16 @@ function DraftCard({
   const duplicateCount = draft.payload.items.filter(
     item => existingSentences.has(item.sentence.toLowerCase())
   ).length;
+  const vocabCoverage = useMemo(
+    () =>
+      vocabWords.length > 0
+        ? analyzeDraftVocabularyCoverage(
+            draft.payload.items.map(item => item.sentence),
+            vocabWords
+          )
+        : { matchedUnderusedWords: [], estimatedNewTokens: [] },
+    [draft.payload.items, vocabWords]
+  );
 
   const save = async (status: BundleGenerationDraftStatus = draft.status) => {
     setIsWorking(true);
@@ -682,6 +876,22 @@ function DraftCard({
                 {duplicateCount > 0 && (
                   <span className="rounded-full bg-red-50 px-2 py-1 text-[10px] font-black text-red-600 dark:bg-red-900/20">
                     기존 문장 중복 {duplicateCount}
+                  </span>
+                )}
+                {vocabCoverage.matchedUnderusedWords.length > 0 && (
+                  <span
+                    className="rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-black text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300"
+                    title={vocabCoverage.matchedUnderusedWords.join(', ')}
+                  >
+                    저빈도 재활용 {vocabCoverage.matchedUnderusedWords.length}개
+                  </span>
+                )}
+                {vocabCoverage.estimatedNewTokens.length > 0 && (
+                  <span
+                    className="rounded-full bg-blue-50 px-2 py-1 text-[10px] font-black text-blue-700 dark:bg-blue-900/20 dark:text-blue-300"
+                    title={vocabCoverage.estimatedNewTokens.slice(0, 20).join(', ')}
+                  >
+                    신규 추정 {vocabCoverage.estimatedNewTokens.length}개
                   </span>
                 )}
               </div>
