@@ -23,6 +23,10 @@ import {
   Zap,
 } from 'lucide-react';
 import type { AppUser } from '@/lib/auth/app-user';
+import type {
+  AdminBillingHealth,
+  AdminBillingIssueCode,
+} from '@/lib/paddle/billing-health';
 import type { PricingDisplayPrice } from '@/lib/paddle/prices';
 import { Checkbox } from '@/components/ui/checkbox';
 
@@ -93,6 +97,31 @@ const copy = {
       ['초보자에게도 프리미엄이 도움이 되나요?', '물론이에요. 왕초보부터 고급 학습자까지 자신의 수준에 맞는 번들과 연습을 선택할 수 있습니다.'],
     ],
     paymentError: '결제 요청 중 오류가 발생했습니다. 다시 시도해 주세요.',
+    billingHealth: {
+      badge: '운영자',
+      ready: '실결제(Production) 정상 · 월간/연간 가격 및 웹훅 확인됨',
+      sandbox: '테스트 모드(Sandbox) 활성 · 실결제가 아닌 테스트 결제로 동작 중',
+      warning: '실결제(Production) 정상 · API 키 만료 임박',
+      errorPrefix: '멤버십 결제 점검 필요:',
+      keyExpiry: {
+        never: 'API 키 만료 없음',
+        noPermission: 'API 키 만료 확인 불가 (api_key.read 권한 필요)',
+        daysLeft: (days: number, date: string) => `API 키 만료 D-${days} (${date})`,
+      },
+      issues: {
+        missing_client_token: '클라이언트 토큰 미설정',
+        missing_api_key: 'API 키 미설정',
+        missing_webhook_secret: '웹훅 시크릿 미설정',
+        missing_monthly_price_id: '월간 가격 ID 미설정',
+        missing_yearly_price_id: '연간 가격 ID 미설정',
+        monthly_price_api_failed: '월간 가격 API 조회 실패',
+        yearly_price_api_failed: '연간 가격 API 조회 실패',
+        monthly_cycle_mismatch: '월간 결제 주기 불일치',
+        yearly_cycle_mismatch: '연간 결제 주기 불일치',
+        api_key_expired: 'API 키 만료됨',
+        api_key_revoked: 'API 키 폐기됨',
+      } satisfies Record<AdminBillingIssueCode, string>,
+    },
   },
   en: {
     eyebrow: 'Premium Access',
@@ -160,6 +189,31 @@ const copy = {
       ['Is Premium good for beginners?', 'Absolutely. Learners at every level can choose bundles and practices that match their ability.'],
     ],
     paymentError: 'Error requesting payment. Please try again.',
+    billingHealth: {
+      badge: 'Admin',
+      ready: 'Production billing ready · Prices & webhook verified',
+      sandbox: 'Sandbox mode active · Running test checkout instead of live charges',
+      warning: 'Production billing ready · API key expiring soon',
+      errorPrefix: 'Billing check required:',
+      keyExpiry: {
+        never: 'API key has no expiry',
+        noPermission: 'API key expiry unavailable (needs api_key.read)',
+        daysLeft: (days: number, date: string) => `API key expires in ${days}d (${date})`,
+      },
+      issues: {
+        missing_client_token: 'client token missing',
+        missing_api_key: 'API key missing',
+        missing_webhook_secret: 'webhook secret missing',
+        missing_monthly_price_id: 'monthly price ID missing',
+        missing_yearly_price_id: 'yearly price ID missing',
+        monthly_price_api_failed: 'monthly price API lookup failed',
+        yearly_price_api_failed: 'yearly price API lookup failed',
+        monthly_cycle_mismatch: 'monthly billing cycle mismatch',
+        yearly_cycle_mismatch: 'yearly billing cycle mismatch',
+        api_key_expired: 'API key expired',
+        api_key_revoked: 'API key revoked',
+      } satisfies Record<AdminBillingIssueCode, string>,
+    },
   },
 };
 
@@ -203,6 +257,7 @@ interface PricingClientProps {
   monthlyPrice: PricingDisplayPrice;
   yearlyPrice: PricingDisplayPrice;
   initialBillingPeriod: 'monthly' | 'annual';
+  adminBillingHealth?: AdminBillingHealth | null;
 }
 
 export function PricingClient({
@@ -217,6 +272,7 @@ export function PricingClient({
   monthlyPrice,
   yearlyPrice,
   initialBillingPeriod,
+  adminBillingHealth = null,
 }: PricingClientProps) {
   const [loading, setLoading] = useState(false);
   const [billingPeriod, setBillingPeriod] = useState<'monthly' | 'annual'>(initialBillingPeriod);
@@ -365,6 +421,63 @@ export function PricingClient({
       <div className="pointer-events-none absolute right-[-8rem] top-80 h-80 w-80 rounded-full bg-emerald-100/50 blur-3xl dark:bg-emerald-950/15" />
 
       <div className="relative mx-auto max-w-6xl px-5 py-10 sm:px-8 sm:py-14 lg:px-12">
+        {adminBillingHealth && (() => {
+          const { apiKeyExpiry } = adminBillingHealth;
+          const keyExpirySuffix = apiKeyExpiry
+            ? apiKeyExpiry.state === 'never'
+              ? t.billingHealth.keyExpiry.never
+              : apiKeyExpiry.state === 'no_permission'
+                ? t.billingHealth.keyExpiry.noPermission
+                : apiKeyExpiry.state === 'ok' || apiKeyExpiry.state === 'expiring_soon'
+                  ? t.billingHealth.keyExpiry.daysLeft(
+                      apiKeyExpiry.daysRemaining,
+                      apiKeyExpiry.expiresAt.slice(0, 10)
+                    )
+                  : ''
+            : '';
+          const withSuffix = (base: string) =>
+            keyExpirySuffix ? `${base} · ${keyExpirySuffix}` : base;
+
+          const bannerStyles =
+            adminBillingHealth.state === 'ready'
+              ? {
+                  text: 'text-emerald-700 dark:text-emerald-400',
+                  dot: 'bg-emerald-500',
+                  message: withSuffix(t.billingHealth.ready),
+                }
+              : adminBillingHealth.state === 'sandbox'
+                ? {
+                    text: 'text-amber-700 dark:text-amber-400',
+                    dot: 'bg-amber-500',
+                    message: withSuffix(t.billingHealth.sandbox),
+                  }
+                : adminBillingHealth.state === 'warning'
+                  ? {
+                      text: 'text-amber-700 dark:text-amber-400',
+                      dot: 'bg-amber-500',
+                      message: withSuffix(t.billingHealth.warning),
+                    }
+                  : {
+                      text: 'text-rose-700 dark:text-rose-400',
+                      dot: 'bg-rose-500',
+                      message: `${t.billingHealth.errorPrefix} ${adminBillingHealth.issues
+                        .map((code) => t.billingHealth.issues[code])
+                        .join(' · ')}`,
+                    };
+
+          return (
+            <div
+              role="status"
+              className={`mb-5 flex items-center gap-2 text-xs font-medium sm:text-sm ${bannerStyles.text}`}
+            >
+              <span className={`h-2 w-2 shrink-0 rounded-full ${bannerStyles.dot}`} />
+              <span className="shrink-0 font-semibold">{t.billingHealth.badge}</span>
+              <span className="min-w-0 truncate" title={bannerStyles.message}>
+                {bannerStyles.message}
+              </span>
+            </div>
+          );
+        })()}
         <section className="grid items-center gap-12 lg:grid-cols-[1fr_0.92fr] lg:gap-16">
           <motion.div
             initial={{ opacity: 0, y: 18 }}

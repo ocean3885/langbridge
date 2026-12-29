@@ -78,7 +78,7 @@ export function isYearlyPaddlePriceId(priceId: string | null) {
   ].includes(priceId || undefined);
 }
 
-function getPaddleApiConfig() {
+export function getPaddleApiConfig() {
   const apiKey = process.env.PADDLE_API_KEY;
   const isSandbox = process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT === 'sandbox';
 
@@ -155,36 +155,59 @@ export async function getActivePaddlePrice(priceId: string): Promise<PaddlePrice
   };
 }
 
+export type PaddlePriceCheckResult = {
+  monthlyOk: boolean;
+  yearlyOk: boolean;
+  monthlyCycleValid: boolean;
+  yearlyCycleValid: boolean;
+};
+
 export async function getPricingDisplayPrices({
   monthlyPriceId,
   yearlyPriceId,
 }: {
   monthlyPriceId: string;
   yearlyPriceId: string;
-}) {
-  try {
-    const [monthly, yearly] = await Promise.all([
-      getActivePaddlePrice(monthlyPriceId),
-      getActivePaddlePrice(yearlyPriceId),
-    ]);
+}): Promise<{
+  monthlyPrice: PricingDisplayPrice;
+  yearlyPrice: PricingDisplayPrice;
+  check: PaddlePriceCheckResult;
+}> {
+  const [monthlyResult, yearlyResult] = await Promise.allSettled([
+    getActivePaddlePrice(monthlyPriceId),
+    getActivePaddlePrice(yearlyPriceId),
+  ]);
 
-    return {
-      monthlyPrice: {
-        amount: monthly.formattedAmount,
-        minorAmount: monthly.amount,
-        currencyCode: monthly.currencyCode,
-      },
-      yearlyPrice: {
-        amount: yearly.formattedAmount,
-        minorAmount: yearly.amount,
-        currencyCode: yearly.currencyCode,
-      },
-    };
-  } catch (error) {
-    console.error('Could not load Paddle prices for pricing page:', error);
-    return {
-      monthlyPrice: fallbackMonthlyDisplayPrice,
-      yearlyPrice: fallbackYearlyDisplayPrice,
-    };
+  if (monthlyResult.status === 'rejected') {
+    console.error('Could not load monthly Paddle price for pricing page:', monthlyResult.reason);
   }
+  if (yearlyResult.status === 'rejected') {
+    console.error('Could not load yearly Paddle price for pricing page:', yearlyResult.reason);
+  }
+
+  const monthly = monthlyResult.status === 'fulfilled' ? monthlyResult.value : null;
+  const yearly = yearlyResult.status === 'fulfilled' ? yearlyResult.value : null;
+
+  return {
+    monthlyPrice: monthly
+      ? {
+          amount: monthly.formattedAmount,
+          minorAmount: monthly.amount,
+          currencyCode: monthly.currencyCode,
+        }
+      : fallbackMonthlyDisplayPrice,
+    yearlyPrice: yearly
+      ? {
+          amount: yearly.formattedAmount,
+          minorAmount: yearly.amount,
+          currencyCode: yearly.currencyCode,
+        }
+      : fallbackYearlyDisplayPrice,
+    check: {
+      monthlyOk: Boolean(monthly),
+      yearlyOk: Boolean(yearly),
+      monthlyCycleValid: Boolean(monthly && monthly.interval === 'month' && monthly.frequency === 1),
+      yearlyCycleValid: Boolean(yearly && yearly.interval === 'year' && yearly.frequency === 1),
+    },
+  };
 }
